@@ -124,6 +124,32 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(app.capture_lens.get(), '10x')
         self.assertEqual(Project.load(project.path).data['candidates'][0]['id'], target['id'])
 
+    def test_browsing_flake_photos_never_changes_target_or_association(self):
+        project, record = self.project()
+        app = self.app
+        target = project.add_region(record['id'], 'candidate', [70, 60, 60, 50])
+        path = self.folder / '50x browse.png'
+        write_image(path, np.full((180, 240, 3), 100, np.uint8))
+        detail = project.add_image(path, Settings(objective='50x'))
+        detail['sample_group'] = 'wafer A'
+        detail['flake_association'] = dict(target_id=target['id'], status='pending', spatial_registration=False)
+        project.save()
+        app.attach_project(project)
+        app.refresh_run_lists()
+        app.flake_choice.current(0)
+        app.use_flake()
+        chosen = app.active_target
+        self.assertEqual(chosen, target['id'])
+        self.assertGreaterEqual(app.flake_photos.size(), 2)       # overview + the pending 50x photo
+        before = repr(Project.load(project.path).data)
+        for index in range(app.flake_photos.size()):
+            app.flake_photos.selection_clear(0, 'end')
+            app.flake_photos.selection_set(index)
+            app.show_flake_photo()
+        self.assertEqual(app.active_target, chosen)
+        self.assertEqual(repr(Project.load(project.path).data), before)
+        self.assertEqual(project.image(detail['id'])['flake_association']['status'], 'pending')
+
     def test_small_window_has_scroll_access_to_controls_and_visible_image_tools(self):
         self.project()
         app = self.app
