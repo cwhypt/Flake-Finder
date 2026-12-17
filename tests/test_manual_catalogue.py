@@ -105,6 +105,24 @@ class CatalogueTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'project/assets'):
             export(self.project,self.project.path.parent)
 
+    def test_exported_viewer_has_the_original_keys_and_valid_scripts(self):
+        import re, shutil, subprocess
+        self.detail['flake_association']['status']='confirmed'
+        output=self.folder/'keys'
+        export(self.project,output,[self.target['id']])
+        page=(output/'viewer.html').read_text(encoding='utf8')
+        self.assertIn('function navigate',page)
+        self.assertNotIn('NAVIGATION_PLACEHOLDER',page)
+        data=(output/'viewer-data.js').read_text(encoding='utf8')
+        self.assertIn('FLAKE_REPORT_FLAKES',data)
+        if shutil.which('node'):
+            scripts=[m for m in re.findall(r'<script>(.*?)</script>',page,re.S)]+[data]
+            for number,text in enumerate(scripts):
+                path=self.folder/('check%d.js'%number)
+                path.write_text(text,encoding='utf8')
+                result=subprocess.run(['node','--check',str(path)],capture_output=True,text=True)
+                self.assertEqual(result.returncode,0,result.stderr)
+
     def test_run_folder_layout_follows_the_original_and_never_marks_the_designer_unasked(self):
         from flakeid.manual.resultexport import export_run
         self.detail['flake_association']['status']='confirmed'
@@ -126,6 +144,14 @@ class CatalogueTests(unittest.TestCase):
         self.assertTrue(all(checksum(chip/r['path'])==r['sha256'] for r in manifest['files']))
         with self.assertRaisesRegex(ValueError,'empty'):
             export_run(self.project,run,'chip A')
+        self.assertFalse((run/'kept').exists(),'nothing is kept unless the operator marked it')
+        from flakeid.manual.catalogue import update_target
+        update_target(self.project,self.target['id'],self.target.get('name','F'),'', 'keep')
+        kept_run=self.folder/'kept_run_1'
+        self.assertEqual(export_run(self.project,kept_run,'chip A',[self.target['id']])['kept_flakes'],1)
+        from flakeid.scope import remeasure
+        self.assertEqual(remeasure.kept_flakes(kept_run),{('chip_A',1)})
+        self.assertEqual(remeasure.parse_flake_list(['chip_A-f0001']),{('chip_A',1)})
         marked=self.folder/'marked_run_1'
         export_run(self.project,marked,'chip A',[self.target['id']],mark_for_designer=True)
         self.assertTrue(json.loads((marked/'copy_done.json').read_text())['updated']==['chip_A'])
@@ -311,6 +337,87 @@ class CatalogueTests(unittest.TestCase):
             popup.use()
             self.assertEqual(app.active_target,self.target['id'])
             self.assertFalse(app.paused)
+        finally:
+            for callback in root.tk.call('after','info'):
+                root.after_cancel(callback)
+            root.destroy()
+
+    def test_catalogue_window_keys_follow_the_original_viewer(self):
+        require_tk(self)
+        from types import SimpleNamespace
+        from flakeid.manual.workspace import Workspace,appearance
+        from flakeid.manual.catalogueui import CatalogueWindow
+        self.detail['flake_association']['status']='confirmed'
+        try:
+            root=tk.Tk()
+        except tk.TclError:
+            self.skipTest('Tk unavailable')
+        try:
+            appearance(root)
+            app=Workspace(root)
+            app.attach_project(self.project)
+            root.update()
+            popup=CatalogueWindow(app)
+            root.update()
+            popup.tree.selection_set(self.target['id'])
+            popup.inspect()
+            press=lambda keysym,state=0:popup.key(SimpleNamespace(keysym=keysym,state=state))
+            photos=popup.selected()['photos']
+            high=next(p['image_id'] for p in photos if p['ownership']=='confirmed')
+            low=next(p['image_id'] for p in photos if p['ownership']=='overview')
+            self.assertEqual(press('l'),'break')
+            self.assertEqual(popup.photo_table.selection(),(high,))
+            self.assertEqual(press('L'),'break')
+            self.assertEqual(popup.photo_table.selection(),(low,))
+            self.assertIsNone(press('l',0x4),'Ctrl+L is not the viewer key')
+            self.assertEqual(press('2'),'break')
+            self.assertEqual(popup.photo_table.selection(),(photos[1]['image_id'],))
+            rows=popup.rows
+            here=next(i for i,r in enumerate(rows) if r['id']==self.target['id'])
+            if here+1<len(rows):
+                self.assertEqual(press('Right'),'break')
+                self.assertEqual(popup.tree.selection(),(rows[here+1]['id'],))
+                self.assertEqual(popup.photo_table.selection(),(rows[here+1]['photos'][catalogue.preferred_photo(rows[here+1]['photos'])]['image_id'],))
+                self.assertEqual(press('Left'),'break')
+                self.assertEqual(popup.tree.selection(),(self.target['id'],))
+            else:
+                self.assertIsNone(press('Right'),'last flake: nothing after it')
+        finally:
+            for callback in root.tk.call('after','info'):
+                root.after_cancel(callback)
+            root.destroy()
+
+    def test_catalogue_window_opened_during_a_background_job_fills_in_afterwards(self):
+        require_tk(self)
+        from flakeid.manual.workspace import Workspace,appearance
+        from flakeid.manual.catalogueui import CatalogueWindow
+        try:
+            root=tk.Tk()
+        except tk.TclError:
+            self.skipTest('Tk unavailable')
+        try:
+            appearance(root)
+            app=Workspace(root)
+            app.attach_project(self.project)
+            root.update()
+            app.busy=True
+            popup=CatalogueWindow(app)
+            self.assertEqual(popup.tree.get_children(),())
+            app.busy=False
+            for _ in range(20):
+                root.update()
+                if popup.tree.get_children():
+                    break
+                popup.window.after(50)
+                root.after(50)
+                root.update()
+            popup.window.update()
+            import time
+            deadline=time.time()+3
+            while not popup.tree.get_children() and time.time()<deadline:
+                root.update()
+                time.sleep(0.05)
+            self.assertTrue(popup.tree.get_children(),'the list is filled once the job is over')
         finally:
             for callback in root.tk.call('after','info'):
                 root.after_cancel(callback)

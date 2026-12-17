@@ -62,8 +62,8 @@
 
 - Flake 结果库：搜索、筛选、排序、挑样决定（保留/待复核/拒绝）、倍率清单（已拍/待确认/需重拍/未拍）、地图重复目标建议与人工合并/撤销。
 - 导出有两种布局（都保留原图字节并校验 SHA-256，`stage_x_um`/`stage_y_um` 留空）：
-  - **平铺报告**（`export`，命令行 `tools/export_manual_results.py`）：`index.html`、`viewer.html`（OpenSeadragon）、`images/`、`maps/`、`flakes/`、`flakes.csv`/`terraces.csv`（原版 `FlakeSummary`/`Terrace` 列名）、`manual_flakes.csv`、`photos.csv`、`catalogue.json`、`manifest.json`。
-  - **原版 run 文件夹布局**（`export_run`，结果库按钮「导出为原版运行文件夹」）：`<name>_run_<n>/<chip>/index.html`、`<chip>/data/`（上述表格）、`<chip>/100x/`（50× 照片，用原版 `scan.image_name` 命名，如 `<chip>_F001_50x_001.tif`）、以及空的 `afm_scans/`、`afm_pgm/`、`flakes_updated/`。默认**不**写 `copy_done.json`，因为设计器（afylab/flakeid-designer）一见到它就会开始构建，而本导出没有 10× tile 镶嵌图和台面坐标，设计器能否接受尚未验证；在设计器里手工试通一个 run 后，再用 `mark_for_designer=True`。
+  - **平铺报告**（`export`，命令行 `tools/export_manual_results.py`）：`index.html`、`viewer.html`（OpenSeadragon；键盘同原版查看器：方向键切换 flake，`L` 低倍/高倍切换，数字键选照片，`Esc` 适应窗口）、`images/`、`maps/`、`flakes/`、`flakes.csv`/`terraces.csv`（原版 `FlakeSummary`/`Terrace` 列名）、`manual_flakes.csv`、`photos.csv`、`catalogue.json`、`manifest.json`。
+  - **原版 run 文件夹布局**（`export_run`，结果库按钮「导出为原版运行文件夹」）：`<name>_run_<n>/<chip>/index.html`、`<chip>/data/`（上述表格）、`<chip>/100x/`（50× 照片，用原版 `scan.image_name` 命名，如 `<chip>_F001_50x_001.tif`）、以及空的 `afm_scans/`、`afm_pgm/`、`flakes_updated/`。结果库里标为“保留”的 flake 另写入 `kept/kept_flakes.csv`（列 `piece, flake_number, flake`，原版 remeasure 的“Kept”直接读它；没有标保留的就不生成）。默认**不**写 `copy_done.json`，因为设计器（afylab/flakeid-designer）一见到它就会开始构建，而本导出没有 10× tile 镶嵌图和台面坐标，设计器能否接受尚未验证；在设计器里手工试通一个 run 后，再用 `mark_for_designer=True`。
 
 ## 批量重分析与演示
 
@@ -76,7 +76,7 @@
 
 ## 测试
 
-`python -m unittest discover -s tests`。没有 tkinter 的机器上逻辑测试照常运行，窗口测试被跳过（`tests/tkhelper.py`）。测试用 `tests/test_manual.py` 的 `TEST_TMP`，不要往仓库写 `results/`。保持 Python 3.8 语法（原扫描 PC 为 Win7 / Python 3.8）。
+`python -m unittest discover -s tests`。没有 tkinter 的机器上逻辑测试照常运行，窗口测试被跳过（`tests/tkhelper.py`）；有 Tk 的机器（无显示器时 `xvfb-run -a`）会跑全部窗口测试。测试用 `tests/test_manual.py` 的 `TEST_TMP`，不要往仓库写 `results/`。保持 Python 3.8 语法（原扫描 PC 为 Win7 / Python 3.8）。
 
 ## 尚未验证
 

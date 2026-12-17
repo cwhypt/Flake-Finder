@@ -241,9 +241,19 @@ def export_run(project, run_dir, chip, target_ids=None, mark_for_designer=False)
             write_image(folder/name, read_image(project.asset(record['file'])))
             written.append(name)
     scan.make_afm_scans(run_dir)
+    kept = [(n, r) for n, r in enumerate(rows, 1) if r.get('decision') == 'keep']
+    if kept:
+        # <run>/kept/kept_flakes.csv: what the original's remeasure job reads (flakeid.scope.remeasure.kept_flakes) for
+        # "Kept"; here the flakes the operator marked 保留 (keep) in the catalogue, nothing is kept unasked.
+        (run_dir/'kept').mkdir()
+        with open(run_dir/'kept'/'kept_flakes.csv', 'w', newline='', encoding='utf-8') as handle:
+            writer = csv.writer(handle)
+            writer.writerow(['piece', 'flake_number', 'flake'])
+            for n, r in kept:
+                writer.writerow([chip_name, n, '%s-f%04d' % (chip_name, n)])
     if mark_for_designer:
         scan.write_copy_done(run_dir, [chip_name], rebuild=True)
-    summary.update(run_directory=str(run_dir), chip=chip_name, pictures_100x=len(written), designer_marker=bool(mark_for_designer))
+    summary.update(run_directory=str(run_dir), chip=chip_name, kept_flakes=len(kept), pictures_100x=len(written), designer_marker=bool(mark_for_designer))
     return summary
 
 
@@ -287,6 +297,34 @@ header{display:flex;gap:18px;align-items:center}header img{width:130px;height:10
         Path(path).write_text(page,encoding='utf8')
 
 
+# Keyboard browsing of the offline viewer, as in the original result viewer (docs/scan_guide.md): the arrow keys go to
+# the next / previous flake, L swaps the low-magnification view and the high-magnification photograph of the flake,
+# the digits 1-9 pick the flake's nth photograph, Esc fits the picture.  Pure function: no DOM, tested under node.
+NAVIGATION_JS = r"""
+function navigate(flakes, state, key) {
+  // state: {flake: index, photo: index or -1}; returns the new state, or null when the key does nothing
+  if (!flakes.length) return null;
+  var f = state.flake, photos = flakes[f].photos;
+  function open(index, photo) { return {flake: index, photo: photo === undefined ? preferred(flakes[index]) : photo}; }
+  if (key === 'ArrowRight' || key === 'ArrowDown') return f + 1 < flakes.length ? open(f + 1) : null;
+  if (key === 'ArrowLeft' || key === 'ArrowUp') return f > 0 ? open(f - 1) : null;
+  if (key === 'l' || key === 'L') {
+    var low = photos.findIndex(function (p) { return p.ownership === 'overview'; });
+    var high = photos.findIndex(function (p) { return p.ownership !== 'overview' && p.ownership !== 'rejected'; });
+    if (low < 0 || high < 0) return null;
+    return {flake: f, photo: state.photo === high ? low : high};
+  }
+  if (/^[1-9]$/.test(key)) return Number(key) <= photos.length ? {flake: f, photo: Number(key) - 1} : null;
+  return null;
+}
+function preferred(flake) {
+  var i = flake.photos.findIndex(function (p) { return p.ownership === 'confirmed'; });
+  if (i < 0) i = flake.photos.findIndex(function (p) { return p.ownership === 'overview'; });
+  return i < 0 ? 0 : i;
+}
+"""
+
+
 def write_viewer(output,images,targets):
     data=[dict(id=r['id'],name=r['name'],objective=r['settings']['objective'],file=r['file'],
                width=r['width'],height=r['height'],analysis=r.get('analysis_image'),
@@ -296,8 +334,10 @@ def write_viewer(output,images,targets):
             row['warnings']=list(row['warnings'])+['SYNTHETIC DEMO: image/scale are not real microscope measurements.']
     encoded=json.dumps(data,ensure_ascii=False,allow_nan=False).replace('<','\\u003c').replace('>','\\u003e').replace('&','\\u0026')
     observations=[dict(id=t['id'],name=t['name'],image_id=o['image_id'],roi=o['roi']) for t in targets for o in t['observations']]
+    flake_list=[dict(id=t['id'],name=t['name'],photos=[dict(image_id=p['image_id'],objective=p['objective'],ownership=p['ownership'],name=p['name']) for p in t['photos']]) for t in targets]
+    flake_data=json.dumps(flake_list,ensure_ascii=False,allow_nan=False).replace('<','\\u003c').replace('>','\\u003e').replace('&','\\u0026')
     target_data=json.dumps(observations,ensure_ascii=False,allow_nan=False).replace('<','\\u003c').replace('>','\\u003e').replace('&','\\u0026')
-    (output/'viewer-data.js').write_text('window.FLAKE_REPORT_IMAGES='+encoded+';window.FLAKE_REPORT_TARGETS='+target_data+';',encoding='utf8')
+    (output/'viewer-data.js').write_text('window.FLAKE_REPORT_IMAGES='+encoded+';window.FLAKE_REPORT_TARGETS='+target_data+';window.FLAKE_REPORT_FLAKES='+flake_data+';',encoding='utf8')
     page=r'''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Flake Finder · 图像检查</title><style>body{margin:0;font:15px system-ui;background:#202027;color:#eee}header{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:#fff;color:#222;padding:10px}button,select{font:inherit;padding:6px}#viewer{height:calc(100vh - 135px);min-height:300px}a{color:#6638aa}#info{padding:8px;white-space:pre-wrap;font-size:13px}</style>
 <header><a href="index.html">← 结果库</a><select id="image"></select><select id="target"><option value="">全部已标记目标</option></select><label><input type="checkbox" id="analysis">分析轮廓</label><button id="fit">适应</button><button id="actual">1:1</button><button id="full">全屏</button><a id="original">原始文件</a></header><div id="viewer"></div><div id="info"></div>
@@ -314,6 +354,14 @@ function populateTargets(){targetChoice.textContent='';let all=document.createEl
 function open(){let im=current();if(!im)return;toggle.disabled=!im.analysis;viewer.open({type:'image',url:toggle.checked&&im.analysis?im.analysis:im.file});
 document.getElementById('original').href=im.file;document.getElementById('info').textContent=im.width+'×'+im.height+' px · '+(im.pixel_um?im.pixel_um+' µm/px（来自项目标定）':'像素尺寸未标定')+' · 滚轮缩放、拖动平移。分析轮廓为 JPEG 预览，原图文件保持不变。\n'+im.warnings.join('\n');}
 viewer.addHandler('open',()=>showTargets(false));choice.addEventListener('change',()=>{toggle.checked=false;populateTargets();open()});targetChoice.addEventListener('change',()=>showTargets(true));toggle.addEventListener('change',()=>{let center=viewer.viewport.getCenter(),zoom=viewer.viewport.getZoom();viewer.addOnceHandler('open',()=>{viewer.viewport.panTo(center,true);viewer.viewport.zoomTo(zoom,null,true)});open()});
+const flakes=window.FLAKE_REPORT_FLAKES||[];NAVIGATION_PLACEHOLDER
+let nav={flake:0,photo:-1};
+function showFlake(state){let flake=flakes[state.flake],photo=flake.photos[state.photo];if(!photo||!images.some(im=>im.id===photo.image_id))return;nav=state;choice.value=photo.image_id;toggle.checked=false;requestedTarget=flake.id;populateTargets();targetChoice.value=flake.id;viewer.addOnceHandler('open',()=>showTargets(true));open();}
+document.addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey)return;let tag=(document.activeElement||{}).tagName;if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT')return;
+if(e.key==='Escape'){viewer.viewport.goHome();return}
+if(!flakes.length)return;let shown=flakes.findIndex(f=>f.photos.some(p=>p.image_id===choice.value));let index=flakes.findIndex(f=>f.id===targetChoice.value);if(index<0)index=Math.max(0,shown);let at=flakes[index].photos.findIndex(p=>p.image_id===choice.value);nav={flake:index,photo:at>=0?at:preferred(flakes[index])};
+let next=navigate(flakes,nav,e.key);if(next){e.preventDefault();showFlake(next)}});
 document.getElementById('fit').onclick=()=>viewer.viewport.goHome();document.getElementById('actual').onclick=()=>viewer.viewport.zoomTo(viewer.viewport.imageToViewportZoom(1));document.getElementById('full').onclick=()=>viewer.setFullScreen(!viewer.isFullPage());populateTargets();viewer.addOnceHandler('open',()=>showTargets(Boolean(targetChoice.value)));open();
 </script></html>'''
+    page=page.replace('NAVIGATION_PLACEHOLDER',NAVIGATION_JS)
     (output/'viewer.html').write_text(page,encoding='utf8')

@@ -45,6 +45,39 @@ def position(project, target):
     return None
 
 
+def preferred_photo(photos):
+    """Index of the photograph shown first for a flake: a confirmed one, else the overview, else the first."""
+    for wanted in ('confirmed', 'overview'):
+        for index, photo in enumerate(photos):
+            if photo['ownership'] == wanted:
+                return index
+    return 0
+
+
+def browse(rows, state, key):
+    """Keyboard browsing of the results, the original result viewer's keys (docs/scan_guide.md): the arrow keys go to the
+    next / previous flake, L swaps the low-magnification view (the overview) and the high-magnification photograph of
+    the flake, 1-9 pick the flake's nth photograph.  state is {'flake': index into rows, 'photo': index into that flake's
+    photos}; returns the new state or None when the key does nothing.  The same rules as the exported viewer's
+    navigate() (resultexport.NAVIGATION_JS), which the tests run on the same cases."""
+    if not rows:
+        return None
+    flake, photos = state['flake'], rows[state['flake']]['photos']
+    if key in ('ArrowRight', 'ArrowDown'):
+        return dict(flake=flake + 1, photo=preferred_photo(rows[flake + 1]['photos'])) if flake + 1 < len(rows) else None
+    if key in ('ArrowLeft', 'ArrowUp'):
+        return dict(flake=flake - 1, photo=preferred_photo(rows[flake - 1]['photos'])) if flake > 0 else None
+    if key in ('l', 'L'):
+        low = next((i for i, p in enumerate(photos) if p['ownership'] == 'overview'), -1)
+        high = next((i for i, p in enumerate(photos) if p['ownership'] not in ('overview', 'rejected')), -1)
+        if low < 0 or high < 0:
+            return None
+        return dict(flake=flake, photo=low if state['photo'] == high else high)
+    if len(key) == 1 and key in '123456789':
+        return dict(flake=flake, photo=int(key) - 1) if int(key) <= len(photos) else None
+    return None
+
+
 def records(project):
     from .localmap import target_photos
     from .objectives import checklist

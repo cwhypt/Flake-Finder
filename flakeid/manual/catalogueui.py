@@ -32,13 +32,13 @@ class CatalogueWindow:
         bar.pack(fill='x')
         ttk.Label(bar,text='搜索').pack(side='left')
         self.search = tk.StringVar()
-        ttk.Entry(bar,textvariable=self.search,width=23).pack(side='left',padx=5)
+        ttk.Entry(bar,textvariable=self.search,width=12).pack(side='left',padx=5)
         self.decision_filter = self.combo(bar,'决定',list(DECISIONS))
         self.quality_filter = self.combo(bar,'质量',list(QUALITY))
         self.sort = self.combo(bar,'排序',list(ORDERS))
         ttk.Button(bar,text='刷新',command=self.refresh).pack(side='right')
         ttk.Button(bar,text='导出当前列表…',command=self.export).pack(side='right',padx=5)
-        ttk.Button(bar,text='导出为原版运行文件夹…',command=self.export_run).pack(side='right',padx=5)
+        ttk.Button(bar,text='导出原版文件夹…',command=self.export_run).pack(side='right',padx=5)
         self.search.trace_add('write',lambda *a:self.refresh())
         panes = ttk.Panedwindow(self.window,orient='horizontal')
         panes.pack(fill='both',expand=True,padx=8)
@@ -56,35 +56,42 @@ class CatalogueWindow:
         self.tree.pack(fill='both',expand=True)
         self.tree.bind('<<TreeviewSelect>>',self.inspect)
         self.tree.bind('<Double-Button-1>',lambda e:self.review())
+        self.window.bind('<Key>',self.key)
         self.image_label = ttk.Label(right,anchor='center')
         self.image_label.pack(fill='x')
         self.summary = tk.StringVar(value='保留 flake 后，可在这里比较、复核并导出结果。')
         ttk.Label(right,textvariable=self.summary,wraplength=430).pack(fill='x',pady=8)
-        self.photo_table = ttk.Treeview(right,columns=('objective','ownership','quality'),height=5,show='tree headings',selectmode='browse')
+        self.photo_table = ttk.Treeview(right,columns=('objective','ownership','quality'),height=3,show='tree headings',selectmode='browse')
         self.photo_table.heading('#0',text='照片')
         self.photo_table.column('#0',width=160,minwidth=70)
         for col,label in [('objective','倍率'),('ownership','归属'),('quality','质量')]:
             self.photo_table.heading(col,text=label)
             self.photo_table.column(col,width=75,minwidth=50)
         self.photo_table.pack(fill='x',pady=4)
+        self.photo_table.bind('<<TreeviewSelect>>',self.show_photo)
         row = ttk.Frame(right)
         row.pack(fill='x')
         ttk.Button(row,text='复核所选 50× 照片',command=self.review).pack(side='left')
         ttk.Button(row,text='继续拍摄此 flake',command=self.use).pack(side='right')
         ttk.Label(right,text='名称 / 备注 / 挑样决定').pack(anchor='w',pady=(12,4))
         self.name,self.note = tk.StringVar(),tk.StringVar()
-        ttk.Entry(right,textvariable=self.name).pack(fill='x',pady=2)
-        ttk.Entry(right,textvariable=self.note).pack(fill='x',pady=2)
-        self.decision = ttk.Combobox(right,state='readonly',values=list(DECISIONS)[1:])
-        self.decision.pack(fill='x',pady=4)
-        ttk.Button(right,text='保存 flake 信息',command=self.save).pack(fill='x')
+        fields = ttk.Frame(right)      # (side by side: the window's minimum height is only 700 px)
+        fields.pack(fill='x',pady=2)
+        ttk.Entry(fields,textvariable=self.name,width=14).pack(side='left',fill='x',expand=True,padx=(0,3))
+        ttk.Entry(fields,textvariable=self.note,width=24).pack(side='left',fill='x',expand=True,padx=(3,0))
+        saving = ttk.Frame(right)
+        saving.pack(fill='x',pady=2)
+        self.decision = ttk.Combobox(saving,state='readonly',values=list(DECISIONS)[1:],width=10)
+        self.decision.pack(side='left',padx=(0,3))
+        ttk.Button(saving,text='保存 flake 信息',command=self.save).pack(side='left',fill='x',expand=True,padx=(3,0))
         self.extra = ttk.Frame(right)
-        self.extra.pack(fill='x',pady=5)
+        self.extra.pack(fill='x',pady=3)
         ttk.Button(self.extra,text='地图重复目标检查…',command=self.duplicates).pack(fill='x')
         self.status = tk.StringVar()
         ttk.Label(self.window,textvariable=self.status,wraplength=1200,padding=8).pack(fill='x')
         self.rows,self.thumbnails = [],{}
         self.timer = None
+        self.retry = None
         self.refresh()
 
     def combo(self,parent,label,values):
@@ -95,12 +102,18 @@ class CatalogueWindow:
         combo.bind('<<ComboboxSelected>>',lambda e:self.refresh())
         return combo
 
+    def refresh_later(self):
+        self.retry=None
+        self.refresh()
+
     def selected(self):
         selection = self.tree.selection()
         return next((r for r in self.rows if selection and r['id']==selection[0]),None)
 
     def refresh(self):
-        if self.app.busy:
+        if self.app.busy:       # a background job holds the project: try again when it is done (the list would stay empty)
+            if self.retry is None:
+                self.retry=self.window.after(300,self.refresh_later)
             return
         selected = self.tree.selection()
         self.rows = catalogue.select(catalogue.records(self.app.project),self.search.get(),
@@ -130,6 +143,10 @@ class CatalogueWindow:
         row = self.selected()
         if row is None:
             return
+        self.inspect_image(row)
+        self.inspect_text(row)
+
+    def inspect_image(self,row):
         key = (row['source_image_id'],tuple(row['roi']))
         if key not in self.thumbnails:
             source = self.app.project.image(row['source_image_id'])
@@ -138,10 +155,12 @@ class CatalogueWindow:
             crop = image[y:y+h,x:x+w]
             from .resultexport import thumbnail
             bitmap=Image.fromarray(cv2.cvtColor(crop,cv2.COLOR_BGR2RGB))
-            factor=min(380/max(1,bitmap.width),180/max(1,bitmap.height),8)
+            factor=min(380/max(1,bitmap.width),150/max(1,bitmap.height),8)
             bitmap=bitmap.resize((max(1,round(bitmap.width*factor)),max(1,round(bitmap.height*factor))))
             self.thumbnails[key] = ImageTk.PhotoImage(bitmap)
         self.image_label.configure(image=self.thumbnails[key])
+
+    def inspect_text(self,row):
         pos = row['position']
         self.summary.set('%s\n目标 ID：%s\n层数来源：%s · 未经独立验证\n待确认照片：%d\n%s\n%s' %
                          (row['name'],row['id'],row['layer_source'] or '暂无',row['pending_count'],
@@ -154,6 +173,58 @@ class CatalogueWindow:
         self.name.set(row['name'])
         self.note.set(row['notes'])
         self.decision.set(next(k for k,v in DECISIONS.items() if v==row['decision']))
+
+    KEYS = {'Right':'ArrowRight','Down':'ArrowDown','Left':'ArrowLeft','Up':'ArrowUp'}
+
+    def key(self,event):
+        """The original result viewer's keys: arrows = next / previous flake, L = overview / high-magnification photo,
+        1-9 = the flake's nth photo.  Not while typing in a field; the lists' own Up / Down already move by flake / photo."""
+        widget=self.window.focus_get()
+        if widget is not None and widget.winfo_class() in ('Entry','TEntry','TCombobox','Text','Spinbox'):
+            return None
+        if event.state & 0x4 or event.state & 0x8 or event.state & 0x20000 or not self.rows:
+            return None
+        key=self.KEYS.get(event.keysym,event.keysym)
+        if key in ('ArrowUp','ArrowDown') and widget is not None and widget.winfo_class()=='Treeview':
+            return None
+        row=self.selected()
+        if row is None:
+            return None
+        photos=self.photo_table.selection()
+        index=next((i for i,r in enumerate(self.rows) if r['id']==row['id']),0)
+        photo=next((i for i,p in enumerate(row['photos']) if photos and p['image_id']==photos[0]),-1)
+        if photo<0:     # nothing chosen: the picture shown is the overview's crop
+            photo=next((i for i,p in enumerate(row['photos']) if p['ownership']=='overview'),catalogue.preferred_photo(row['photos']))
+        state=dict(flake=index,photo=photo)
+        new=catalogue.browse(self.rows,state,key)
+        if new is None:
+            return None
+        if new['flake']!=index:
+            self.tree.selection_set(self.rows[new['flake']]['id'])
+            self.tree.see(self.rows[new['flake']]['id'])
+            self.inspect()     # (the selection event may not have run yet: the photo list must be this flake's)
+        target=self.rows[new['flake']]['photos']
+        if target:
+            self.photo_table.selection_set(target[new['photo']]['image_id'])
+        return 'break'
+
+    def show_photo(self,event=None):
+        """The photograph chosen in the list, large (the overview shows the flake's crop of the exploration picture)."""
+        row=self.selected()
+        chosen=self.photo_table.selection()
+        if row is None or not chosen:
+            return
+        photo=next((p for p in row['photos'] if p['image_id']==chosen[0]),None)
+        if photo is None or photo['ownership']=='overview':
+            self.inspect_image(row)
+            return
+        key=('photo',photo['image_id'])
+        if key not in self.thumbnails:
+            image=read_image(self.app.project.asset(self.app.project.image(photo['image_id'])['file']))
+            bitmap=Image.fromarray(cv2.cvtColor(image,cv2.COLOR_BGR2RGB))
+            factor=min(380/max(1,bitmap.width),150/max(1,bitmap.height))     # (the overview crop's size: the window must not outgrow its minimum height)
+            self.thumbnails[key]=ImageTk.PhotoImage(bitmap.resize((max(1,round(bitmap.width*factor)),max(1,round(bitmap.height*factor)))))
+        self.image_label.configure(image=self.thumbnails[key])
 
     def save(self):
         if self.app.busy or self.selected() is None:
@@ -254,6 +325,8 @@ class CatalogueWindow:
             return
         if self.timer:
             self.window.after_cancel(self.timer)
+        if self.retry:
+            self.window.after_cancel(self.retry)
         self.app.paused=self.was_paused
         self.window.grab_release()
         self.window.destroy()
