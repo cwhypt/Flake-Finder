@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
+import cv2
 
 from flakeid.manual.acquisition import FolderInbox, import_capture, review_capture
 from flakeid.manual.camera import LiveCamera, queue_snapshot, _stream
@@ -173,6 +174,90 @@ class CameraJourneyTests(unittest.TestCase):
             time.sleep(.02)
         self.fail('Snapshot did not finish importing')
 
+    def wait_until(self, condition, seconds=15):
+        gc.collect()
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self.root.update()
+            if condition():
+                return
+            time.sleep(.02)
+        self.fail('Live preview did not reach the expected state')
+
+    def test_stable_auto_capture_holds_candidates_and_movement_clears_old_feedback(self):
+        self.app.project.data['simulation'] = False
+        self.app.group.set('A')
+        count = len(self.app.project.data['images'])
+        targets = len(self.app.project.data['candidates'])
+        with patch('flakeid.manual.cameraui.LiveCamera', FakeCamera):
+            view = self.app.begin_capture()
+            view.gate.seconds = .03
+            self.assertTrue(view.auto_capture.get())
+            self.assertFalse(view.captured)  # Objective confirmation is still required.
+            view.confirmed.set(True)
+            self.wait_until(lambda: view.receipt_record is not None and bool(view.pane.boxes))
+            self.assertFalse(view.closed)
+            self.assertEqual(view.feedback_color, 'yellow')
+            self.assertEqual(view.receipt_record['capture_intent']['camera']['trigger'], 'stable_auto')
+            self.root.deiconify()
+            view.window.geometry('800x620')
+            view.toggle_settings()
+            self.root.update()
+            self.assertGreaterEqual(view.footer.winfo_height(), view.footer.winfo_reqheight())
+            self.assertLessEqual(view.primary.winfo_rooty() + view.primary.winfo_height(),
+                                 view.window.winfo_rooty() + view.window.winfo_height())
+            self.assertEqual(len(self.app.project.data['images']), count + 1)
+            self.assertEqual(len(self.app.project.data['candidates']), targets)  # No automatic target selection.
+            self.assertIn('切换物镜', view.primary.cget('text'))
+            self.wait_until(lambda: view.gate.since is not None)
+            view.skip_candidates()
+            self.wait_until(lambda: view.feedback_color == 'green')
+            self.assertEqual(len(self.app.project.data['images']), count + 1)
+            view.auto_capture.set(False)
+            view.camera.frame = cv2.warpAffine(view.camera.frame, np.float32([[1, 0, 70], [0, 1, 0]]), (900, 650),
+                                               borderMode=cv2.BORDER_REPLICATE)
+            self.wait_until(lambda: view.feedback_color == 'red' and not view.pane.boxes)
+            self.assertEqual(len(self.app.project.data['images']), count + 1)
+            view.auto_capture.set(True)
+            self.wait_until(lambda: len(self.app.project.data['images']) == count + 2 and view.receipt_record is not None)
+            self.assertEqual(view.feedback_color, 'red')  # One rectangle lacks enough features to stitch reliably.
+            self.assertIn('拼接', view.status.get())
+            view.close()
+
+    def test_manual_retake_of_same_pixels_cannot_turn_duplicate_into_green(self):
+        self.app.project.data['simulation'] = False
+        self.app.group.set('A')
+        with patch('flakeid.manual.cameraui.LiveCamera', FakeCamera):
+            view = self.app.begin_capture()
+            view.auto_capture.set(False)
+            view.confirmed.set(True)
+            view.capture()
+            self.wait_until(lambda: view.receipt_record is not None)
+            self.assertEqual(view.receipt_record['capture_intent']['camera']['trigger'], 'operator')
+            count = len(self.app.project.data['images'])
+            view.capture()
+            self.wait_until(lambda: not view.pending_path and not self.app.busy)
+            self.assertEqual(len(self.app.project.data['images']), count)
+            self.assertEqual(view.feedback_color, 'red')
+            self.assertIn('相同照片', view.status.get())
+            view.close()
+
+    def test_low_texture_does_not_auto_capture_but_manual_dark_photo_is_preserved(self):
+        self.app.project.data['simulation'] = False
+        self.app.group.set('A')
+        with patch('flakeid.manual.cameraui.LiveCamera', FakeCamera):
+            view = self.app.begin_capture()
+            view.camera.frame[:] = 0
+            view.confirmed.set(True)
+            view.gate.seconds = .01
+            self.wait_until(lambda: view.gate.since is not None)
+            self.assertFalse(view.captured)
+            view.capture()
+            self.wait_until(lambda: view.receipt_record is not None)
+            self.assertIn('capture_analysis_error', view.receipt_record)
+            self.assertEqual(view.feedback_color, 'red')
+            view.close()
+
     def test_live_explore_detail_reject_retake_and_return_low(self):
         self.app.project.data['simulation'] = False
         guide = self.app.start_flow()
@@ -185,6 +270,7 @@ class CameraJourneyTests(unittest.TestCase):
             cameras.append(view.camera)
             view.confirmed.set(True)
             view.capture()
+            view.close()  # The user may return while the preserved queue finishes importing.
         with patch('flakeid.manual.cameraui.LiveCamera', FakeCamera):
             self.root.after(50, shoot)
             guide.act()  # connect -> live -> saved low photo -> explore

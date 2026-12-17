@@ -43,6 +43,8 @@ the simulator and some examples use (`example images/`).
 
 **Manual microscope (no motorised stage):** the default workflow previews and captures the Moticam A5 directly
 through OpenCV/DirectShow on Windows; XYZ motion, focus and objective changes remain manual (maximum 50x).
+After objective confirmation, stable views are captured automatically; red/green borders report capture and
+image-overlap placement, while candidate markers pause acquisition for review before changing objectives.
 Photo import and external camera folder watching remain secondary sources. Overlapping 5x/10x photographs are positioned into a local map without
 stage metadata; flakes found at low magnification are photographed at the other objectives on the spot, screened with
 the original rhombohedral-graphite and high-magnification analyses (parameters localised for the new camera), and

@@ -205,7 +205,7 @@ class GuidedSession:
                 self.go('explore')
 
     def explore(self):
-        self.hint.set('在低倍率下移动、对焦并保存照片；选择感兴趣的候选后，按黄色按钮。\n'
+        self.hint.set('在低倍率下移动、对焦；实时取景稳定后自动抓拍，绿框才继续移动。选择感兴趣的候选后，按黄色按钮。\n'
                       '保留后先不要移动载物台，在同一位置拍高倍率。普通对比度候选仍需人工判断。')
         self.preview()
         self.photo_choice = ttk.Combobox(self.body, state='readonly')
@@ -320,7 +320,7 @@ class GuidedSession:
         if not pending and not missing:
             self.go('return_low')
             return
-        self.hint.set('保持载物台在当前 flake。手动切换到 %s，先按下面按钮确认，再对焦、拍照。\n'
+        self.hint.set('保持载物台在当前 flake，检查目标已居中。手动切换到 %s，先按下面按钮确认，再对焦、拍照。\n'
                       '软件不能检测或转动物镜；确认前请不要保存新倍率的照片。' % self.objective)
         ttk.Label(self.body, text=self.objective, font=('Segoe UI', 64, 'bold'), anchor='center').pack(fill='both', expand=True)
         self.action('我已切换到 %s →' % self.objective, self.confirm_lens)

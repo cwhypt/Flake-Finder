@@ -558,6 +558,8 @@ class Workbench(Desktop):
                 attempts = entry['attempts'] + 1
                 if attempts >= 3:
                     self.inbox.finish(entry)
+                    if self.camera_window is not None:
+                        self.camera_window.capture_failed(entry, result['error'])
                     self.log_run('Skipped after 3 attempts: ' + Path(entry['path']).name + ': ' + result['error'] + '. Re-import manually or rewrite file to retry.')
                 else:
                     self.log_run('Waiting / retry: ' + result['error'])
@@ -568,6 +570,8 @@ class Workbench(Desktop):
             if imported['duplicate']:
                 self.checkpoint_queue()
                 self.log_run('Duplicate ignored: ' + Path(entry['path']).name)
+                if self.camera_window is not None:
+                    self.camera_window.capture_finished(imported, entry)
                 return True
             self.internal_attach = True
             try:
@@ -589,6 +593,8 @@ class Workbench(Desktop):
             self.log_run('Received ' + Path(entry['path']).name + ': %d candidates; %s' %
                          (len(self.proposal_rows), 'confirm flake association below' if entry['context']['target_id'] else 'select a useful flake'))
             self.update_run_state()
+            if self.camera_window is not None:
+                self.camera_window.capture_finished(imported, entry)
             return True
         handled = super().handle_result(kind, result)
         if kind == 'preview' and self.project and self.current_id:
