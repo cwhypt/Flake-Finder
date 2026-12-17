@@ -366,8 +366,8 @@ def write_viewer(output,images,targets):
     target_data=json.dumps(observations,ensure_ascii=False,allow_nan=False).replace('<','\\u003c').replace('>','\\u003e').replace('&','\\u0026')
     (output/'viewer-data.js').write_text('window.FLAKE_REPORT_IMAGES='+encoded+';window.FLAKE_REPORT_TARGETS='+target_data+';window.FLAKE_REPORT_FLAKES='+flake_data+';',encoding='utf8')
     page=r'''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Flake Finder · 图像检查</title><style>body{margin:0;font:15px system-ui;background:#202027;color:#eee}header{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:#fff;color:#222;padding:10px}button,select{font:inherit;padding:6px}#viewer{height:calc(100vh - 135px);min-height:300px}a{color:#6638aa}#info{padding:8px;white-space:pre-wrap;font-size:13px}</style>
-<header><a href="index.html">← 结果库</a><select id="image"></select><select id="target"><option value="">全部已标记目标</option></select><label><input type="checkbox" id="analysis">分析轮廓</label><button id="fit">适应</button><button id="actual">1:1</button><button id="full">全屏</button><a id="original">原始文件</a></header><div id="viewer"></div><div id="info"></div>
+<title>Flake Finder · 图像检查</title><style>body{margin:0;font:15px system-ui;background:#202027;color:#eee}header{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:#fff;color:#222;padding:10px}button,select{font:inherit;padding:6px}#viewer{height:calc(100vh - 165px);min-height:300px}a{color:#6638aa}#info{padding:8px;white-space:pre-wrap;font-size:13px}</style>
+<header><a href="index.html">← 结果库</a><select id="image"></select><select id="target"><option value="">全部已标记目标</option></select><label><input type="checkbox" id="analysis">分析轮廓</label><button id="fit">适应</button><button id="actual">1:1</button><button id="full">全屏</button><button id="measure" title="快捷键 M：依次点击 A、B 两点，显示距离；Esc 结束">测距 (M)</button><a id="original">原始文件</a></header><div id="viewer"></div><div id="readout" style="padding:6px 8px;font-size:13px;min-height:1.4em;color:#ffd34d"></div><div id="info"></div>
 <script src="vendor/openseadragon.min.js"></script><script src="viewer-data.js"></script><script>
 const images=window.FLAKE_REPORT_IMAGES,choice=document.getElementById('image'),toggle=document.getElementById('analysis');
 const targets=window.FLAKE_REPORT_TARGETS,targetChoice=document.getElementById('target');
@@ -384,8 +384,32 @@ viewer.addHandler('open',()=>showTargets(false));choice.addEventListener('change
 const flakes=window.FLAKE_REPORT_FLAKES||[];NAVIGATION_PLACEHOLDER
 let nav={flake:0,photo:-1};
 function showFlake(state){let flake=flakes[state.flake],photo=flake.photos[state.photo];if(!photo||!images.some(im=>im.id===photo.image_id))return;nav=state;choice.value=photo.image_id;toggle.checked=false;requestedTarget=flake.id;populateTargets();targetChoice.value=flake.id;viewer.addOnceHandler('open',()=>showTargets(true));open();}
+// Measure (the original viewer's M): click A, then B; the distance in px and, with a calibrated scale, in um.  Points are kept in
+// the original photograph's pixels (the analysis preview may be a different size: scaled by the tile source's size).
+let meas=null;
+function toPhoto(point){let size=viewer.world.getItemAt(0).getContentSize(),im=current();return {x:point.x*im.width/size.x,y:point.y*im.height/size.y}}
+function measureText(points){let im=current(),f=n=>n.toFixed(1);if(!points.length)return '测距：点击 A 点（Esc 结束）';
+  let a=points[0],text='A ('+f(a.x)+', '+f(a.y)+') px';if(points.length<2)return text+' · 点击 B 点';
+  let b=points[1],d=Math.hypot(b.x-a.x,b.y-a.y);return text+' · B ('+f(b.x)+', '+f(b.y)+') px · 距离 '+f(d)+' px'+(im.pixel_um?' = '+(d*im.pixel_um).toFixed(2)+' µm':'（像素尺寸未标定，无 µm）')}
+function drawMeasure(){document.querySelectorAll('.measure-mark').forEach(n=>viewer.removeOverlay(n));if(!meas)return;let size=viewer.world.getItemAt(0).getContentSize(),im=current();
+  meas.forEach((p,i)=>{let mark=document.createElement('div');mark.className='measure-mark';mark.textContent='AB'[i];mark.style.cssText='color:#ff4d6d;font:700 14px system-ui;text-shadow:0 0 3px #000;border:2px solid #ff4d6d;border-radius:50%;width:12px;height:12px;line-height:12px;text-align:center;box-sizing:content-box';
+    viewer.addOverlay({element:mark,location:viewer.viewport.imageToViewportCoordinates(p.x*size.x/im.width,p.y*size.y/im.height),placement:OpenSeadragon.Placement.CENTER,checkResize:false})});
+  if(meas.length===2){let line=document.createElementNS('http://www.w3.org/2000/svg','svg');line.setAttribute('class','measure-mark');line.setAttribute('viewBox','0 0 '+size.x+' '+size.y);line.setAttribute('preserveAspectRatio','none');line.style.pointerEvents='none';
+    let [a,b]=meas.map(p=>[p.x*size.x/im.width,p.y*size.y/im.height]);line.innerHTML='<line x1="'+a[0]+'" y1="'+a[1]+'" x2="'+b[0]+'" y2="'+b[1]+'" stroke="#ff4d6d" stroke-width="2" vector-effect="non-scaling-stroke" stroke-dasharray="6 4"/>';
+    viewer.addOverlay({element:line,location:new OpenSeadragon.Rect(0,0,1,size.y/size.x)})}
+  document.getElementById('readout').textContent=measureText(meas)}
+function setMeasure(on){meas=on?[]:null;document.getElementById('measure').style.fontWeight=on?'700':'';if(!on){document.querySelectorAll('.measure-mark').forEach(n=>viewer.removeOverlay(n));document.getElementById('readout').textContent=''}else drawMeasure()}
+document.getElementById('measure').onclick=()=>setMeasure(meas===null);
+// Cursor read-out (the original viewer's bottom-left coordinates): photograph pixels and, with a scale, um from the top-left corner (relative: no stage coordinates)
+new OpenSeadragon.MouseTracker({element:viewer.canvas,moveHandler:e=>{if(meas!==null||!viewer.world.getItemCount())return;let q=toPhoto(viewer.viewport.viewerElementToImageCoordinates(e.position)),im=current();
+  if(q.x<0||q.y<0||q.x>im.width||q.y>im.height){document.getElementById('readout').textContent='';return}
+  document.getElementById('readout').textContent='光标 ('+q.x.toFixed(0)+', '+q.y.toFixed(0)+') px'+(im.pixel_um?' · 距左上角 ('+(q.x*im.pixel_um).toFixed(1)+', '+(q.y*im.pixel_um).toFixed(1)+') µm':'')}});
+viewer.addHandler('canvas-click',e=>{if(meas===null||!e.quick||!viewer.world.getItemCount())return;e.preventDefaultAction=true;if(meas.length>=2)meas=[];
+  meas.push(toPhoto(viewer.viewport.viewerElementToImageCoordinates(e.position)));drawMeasure()});
+viewer.addHandler('open',()=>{if(meas!==null){meas=[];drawMeasure()}});
 document.addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey)return;let tag=(document.activeElement||{}).tagName;if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT')return;
-if(e.key==='Escape'){viewer.viewport.goHome();return}
+if(e.key==='m'||e.key==='M'){setMeasure(meas===null);e.preventDefault();return}
+if(e.key==='Escape'){if(meas!==null)setMeasure(false);else viewer.viewport.goHome();return}
 if(!flakes.length)return;let shown=flakes.findIndex(f=>f.photos.some(p=>p.image_id===choice.value));let index=flakes.findIndex(f=>f.id===targetChoice.value);if(index<0)index=Math.max(0,shown);let at=flakes[index].photos.findIndex(p=>p.image_id===choice.value);nav={flake:index,photo:at>=0?at:preferred(flakes[index])};
 let next=navigate(flakes,nav,e.key);if(next){e.preventDefault();showFlake(next)}});
 document.getElementById('fit').onclick=()=>viewer.viewport.goHome();document.getElementById('actual').onclick=()=>viewer.viewport.zoomTo(viewer.viewport.imageToViewportZoom(1));document.getElementById('full').onclick=()=>viewer.setFullScreen(!viewer.isFullPage());populateTargets();viewer.addOnceHandler('open',()=>showTargets(Boolean(targetChoice.value)));open();
