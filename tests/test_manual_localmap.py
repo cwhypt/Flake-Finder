@@ -112,6 +112,37 @@ class LocalMapTests(unittest.TestCase):
         report, calls, refs, new = self.run_locate(true_x=100, count=Locator.search_recent)
         self.assertEqual((report['search'], report['references_checked']), ('all', Locator.search_recent))
 
+    def test_photo_overlapping_two_independent_regions_is_reported_as_a_conflict_not_silently_joined_to_one(self):
+        import flakeid.manual.localmap as LM
+        self.project = Project.create(self.root / 'two_regions.json')
+        refs = []
+        for region in range(2):                                    # two strips, each a map of its own (10 photos, x = 0..270)
+            for k in range(10):
+                record = self.add('r%d_%d' % (region, k), np.full((30, 40, 3), 100 + 10 * region + k, np.uint8))
+                manual_place(self.project, record['id'], refs[-1]['id'] if k else None, [30, 0] if k else None)
+                refs.append(record)
+        new = self.add('bridge', np.full((30, 40, 3), 7, np.uint8))
+        nodes = state(self.project)['nodes']
+        self.assertEqual(len({n['component_id'] for n in nodes.values()}), 2)
+        calls = []
+
+        def fake_pair(ref_desc, own_desc, ref_shape, own_shape, settings):
+            calls.append(ref_desc[1])
+            dx = 300 - nodes[ref_desc[1]]['xy_px'][0]
+            return dict(status='matched', shift_px=[dx, 0.0], inliers=50, residual_px=.1) if abs(dx) < 40 else dict(status='rejected', reason='no overlap')
+        locator = Locator(disk_cache=False)
+        locator.descriptor = lambda project, record: (None, record['id'])
+        original, LM.match_pair = LM.match_pair, fake_pair
+        try:
+            report = locator.locate(self.project, new['id'])
+        finally:
+            LM.match_pair = original
+        self.assertEqual(report['search'], 'recent+neighbours')
+        self.assertEqual(report['status'], 'conflict')             # it touches both maps: the operator decides
+        self.assertEqual({m['reference_id'] for m in report['matches']}, {refs[9]['id'], refs[19]['id']})
+        self.assertLess(report['references_checked'], 20)          # not the whole map
+        self.assertEqual(len(calls), len(set(calls)))
+
     def test_near_duplicate_is_reported_as_revisit(self):
         a = self.add('a', self.source[:500, :600])
         b = self.add('b', (self.source[:500, :600].astype(float) * .85).astype(np.uint8))

@@ -140,6 +140,7 @@ class Locator:
     # trying all of them grows with the map).  A bridge to a far, independent component that the staged search does not
     # reach needs locate(..., exhaustive=True) (the retry of a photo in the UI).
     search_recent = 8
+    search_other_regions = 2                                  # latest photos tried in each region that no match reached
 
     def __init__(self,disk_cache=True,cache_limit=128):
         from .featurecache import FeatureCache
@@ -237,11 +238,24 @@ class Locator:
         else:
             search = 'recent+neighbours'
             try_references(references[-self.search_recent:])
-            seen = 0
-            while seen < len(matches):                       # neighbours of every match, also of the new ones
-                found = matches[seen]
-                seen += 1
-                try_references(neighbours_of(found))
+
+            def expand(seen=0):                              # neighbours of every match, also of the new ones
+                while seen < len(matches):
+                    found = matches[seen]
+                    seen += 1
+                    try_references(neighbours_of(found))
+            expand()
+            # Independent regions on the map: the new photo may be the one that joins them, so the latest photos of every
+            # region that no match reached are tried too (a few per region, not the whole region)
+            per_region = {}
+            for ref in references:
+                per_region.setdefault(nodes[ref['id']]['component_id'], []).append(ref)
+            if len(per_region) > 1:
+                reached = {m['component_id'] for m in matches}
+                for component, members in per_region.items():
+                    if component not in reached:
+                        try_references(members[-self.search_other_regions:])
+                expand()
             if not matches:
                 search = 'all'                               # nothing near: the photo may be elsewhere on the map
                 try_references(references)
