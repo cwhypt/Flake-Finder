@@ -3,12 +3,10 @@ from copy import deepcopy
 import csv
 import html
 import json
-import math
 from pathlib import Path
 import shutil
 
 import cv2
-import numpy as np
 
 from .catalogue import clean_json, records
 from .images import read_image, write_image

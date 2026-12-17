@@ -1,7 +1,6 @@
 """Incremental translation maps, independent components and reviewable revisit evidence."""
 from copy import deepcopy
 from collections import OrderedDict
-from dataclasses import asdict
 import hashlib
 import json
 import math

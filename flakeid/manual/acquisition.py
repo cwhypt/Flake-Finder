@@ -1,6 +1,5 @@
 """File inbox and immutable capture intent for a manually operated microscope."""
 from copy import deepcopy
-from dataclasses import asdict
 from pathlib import Path
 import time
 import re

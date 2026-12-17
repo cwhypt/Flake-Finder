@@ -153,7 +153,6 @@ class CatalogueWindow:
             image = read_image(self.app.project.asset(source['file']))
             x,y,w,h = row['roi']
             crop = image[y:y+h,x:x+w]
-            from .resultexport import thumbnail
             bitmap=Image.fromarray(cv2.cvtColor(crop,cv2.COLOR_BGR2RGB))
             factor=min(380/max(1,bitmap.width),150/max(1,bitmap.height),8)
             bitmap=bitmap.resize((max(1,round(bitmap.width*factor)),max(1,round(bitmap.height*factor))))
