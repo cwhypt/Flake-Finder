@@ -2,6 +2,11 @@
 
 Notable changes to FlakeIdentifier. The scan program's version is shown in its window and logs (`py-YYYY-MM-DD<letter>`).
 
+## py-2026-12-16c
+
+- The window showing the copy of a run to the share opens at the top right of the screen (a second one below it).
+- Designer files window: **all of it again** is now **Full rebuild**.
+
 ## py-2026-12-16b
 
 - **Designer files window.** Each designer build started on this PC (after a copy, or by hand) shows its progress (%,

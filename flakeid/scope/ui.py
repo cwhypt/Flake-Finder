@@ -1011,6 +1011,12 @@ class TkUI:
                 eta.pack(anchor="w", pady=(2, 0))
                 btn = ttk.Button(fr, text="Hide (the copy goes on)", command=w.destroy)
                 btn.pack(anchor="e", pady=(10, 0))
+                # top right of the screen (2026-12-16: it was placed top left); a second copy's window below the first
+                below = 0
+                for o in self._uploads.values():
+                    if o is not W and o["w"].winfo_exists():
+                        below = max(below, o["w"].winfo_rooty() + o["w"].winfo_height() + 8)
+                w.geometry(f"-0+{below}")
                 W = self._uploads[key] = dict(w=w, bar=bar, pct=pct, det=det, eta=eta, btn=btn)
             done, total = float(info.get("done") or 0), float(info.get("total") or 0)
             k, n, el = int(info.get("files") or 0), int(info.get("n_files") or 0), float(info.get("elapsed") or 0)
@@ -1077,7 +1083,7 @@ class TkUI:
         bf.pack(fill="x", pady=(12, 0))
         full = tk.BooleanVar(value=False)
         ttk.Button(bf, text="Build a run...", command=lambda: self._build_by_hand(w, full.get())).pack(side="left")
-        ttk.Checkbutton(bf, text="all of it again", variable=full).pack(side="left", padx=(8, 0))
+        ttk.Checkbutton(bf, text="Full rebuild", variable=full).pack(side="left", padx=(8, 0))
         ttk.Button(bf, text="Hide (the builds go on)", command=w.destroy).pack(side="right")
         W = self._builds_win = dict(w=w, rows=rows, none=none, items={}, msg=ttk.Label(fr, text="", foreground="#e06c75", wraplength=520))
         W["msg"].pack(anchor="w", pady=(6, 0))

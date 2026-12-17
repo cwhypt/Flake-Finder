@@ -331,7 +331,7 @@ The build's output is in `<local_root>\designer_builds\`. The designer is found 
 The **Designer files** window (it opens by itself as a build starts; also **Designer files** at the top of the main
 window and **Designer files...** on the start screen) lists each build started since the program opened, with its %,
 step and time left (read from its log), "waiting for the build before it", "done" or "not built" with the reason.
-**Build a run...** builds a run folder on the share by hand (**all of it again**: not only what is new), also with
+**Build a run...** builds a run folder on the share by hand (**Full rebuild**: all of it again, not only what is new), also with
 `designer_build: false`. The builds are separate low-priority processes: start the next scan while one runs (they also
 go on if the program is closed).
 
