@@ -8,6 +8,7 @@ import cv2
 
 from .camera import DEFAULT_CAMERA, LiveCamera, queue_snapshot
 from .livefeedback import COLORS, StabilityGate, receipt, same_view, thumbnail, view_metrics
+from .livefocus import FocusMeter, sharpness
 from .livenavui import NavigationPanel
 from .liveposition import view_centre
 from .reviewui import PhotoPane
@@ -47,6 +48,7 @@ class CameraWindow:
         self.ignored_candidates = False
         self.gate = StabilityGate()
         self.debug_key = None
+        self.focus, self.focus_reading, self.gate_note = FocusMeter(), None, None
         self.title_base = ('实时对位 · ' if centering else '实时相机 · ') + self.context['objective']
         self.window = tk.Toplevel(app.root)
         self.window.title(self.title_base)
@@ -85,6 +87,8 @@ class CameraWindow:
         self.status = tk.StringVar(value='正在连接相机…可以随时取消。')
         self.status_label = ttk.Label(self.controls, textvariable=self.status, wraplength=950, padding=12)
         self.status_label.pack(fill='x')
+        self.focus_text = tk.StringVar()
+        ttk.Label(self.controls, textvariable=self.focus_text, padding=(12, 0, 12, 4)).pack(fill='x')
         self.controls.bind('<Configure>', lambda event: self.status_label.configure(wraplength=max(200, event.width - 24)))
         self.confirmed = tk.BooleanVar(value=False)
         ttk.Checkbutton(self.controls, text='我已手动切到 %s，并检查照明和对焦' % self.context['objective'],
@@ -97,6 +101,10 @@ class CameraWindow:
         if not centering:
             ttk.Checkbutton(self.controls, text='画面稳定约 1.2 秒后自动抓拍（保留手动重拍）',
                             variable=self.auto_capture).pack(anchor='w', padx=12)
+        self.overlap_gate = tk.BooleanVar(value=True)
+        if self.nav is not None and not centering:
+            ttk.Checkbutton(self.controls, text='自动抓拍只在与已拍区域重叠足够、且有新增面积时进行（开新区域请手动抓拍）',
+                            variable=self.overlap_gate).pack(anchor='w', padx=12)
         self.settings = ttk.Frame(self.controls, padding=12)
         config = dict(DEFAULT_CAMERA, **self.project.data.get('live_camera', {}))
         self.index = tk.StringVar(value=str(config['index']))
@@ -139,6 +147,15 @@ class CameraWindow:
                        map_nodes=len(self.app.project.data.get('local_map', {}).get('nodes', {})))
         recorder.snapshot('project_window_open', self.app.project.data)
 
+    def overlap_allows(self):
+        if self.nav is None or not self.overlap_gate.get() or self.centering:
+            return True, ''
+        return self.nav.gate(self.gate.since)
+
+    def update_focus(self, frame):
+        self.focus_reading = self.focus.update(sharpness(frame), time.monotonic())
+        self.focus_text.set(FocusMeter.text(self.focus_reading))
+
     def debug_view(self, frame, current):
         """Debug only: stability numbers about twice a second; keep the frame on every state change and every 2 s."""
         recorder = self.app.debug_recorder()
@@ -150,7 +167,9 @@ class CameraWindow:
                            confirmed=self.confirmed.get(), auto_capture=self.auto_capture.get(),
                            holding=self.holding(), pending=bool(self.pending_path),
                            stable_for=None if self.gate.since is None else round(time.monotonic() - self.gate.since, 2),
-                           metrics=view_metrics(self.gate.anchor, current), status=self.status.get())
+                           metrics=view_metrics(self.gate.anchor, current), status=self.status.get(),
+                           focus=self.focus_reading, overlap=self.nav.hint if self.nav is not None else None,
+                           overlap_gate=self.overlap_gate.get())
         if state != self.debug_key:
             self.debug_key = state
             recorder.frame(frame, 'state_%s_%s' % state, color=state[0], nav=state[1])
@@ -269,10 +288,19 @@ class CameraWindow:
                         self.pane.fit()
                     self.view_size = size
                     self.last_stamp = stamp
+                    self.update_focus(frame)
                 if (self.auto_capture.get() and self.confirmed.get() and stable and not holding
                         and not self.app.busy and not self.pending_path and not self.capture_error
                         and not same_view(self.attempt_view, current)):
-                    self.capture(automatic=True)
+                    allowed, why = self.overlap_allows()
+                    if allowed:
+                        self.gate_note = None
+                        self.capture(automatic=True)
+                    else:
+                        self.feedback('red', '暂不自动抓拍：' + why)
+                        if why != self.gate_note:
+                            self.gate_note = why
+                            self.log('auto_capture_held', reason=why, hint=self.nav.hint)
             else:
                 self.feedback('red', self.capture_error or '正在等待新的相机画面…可以取消或重试连接。')
         except (ValueError, OSError, cv2.error) as exc:
@@ -361,6 +389,7 @@ class CameraWindow:
                 self.pane.fit()
             self.view_size = size
             self.last_stamp = stamp
+            self.update_focus(frame)
 
     def record_position(self):
         position = self.nav.position

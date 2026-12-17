@@ -131,6 +131,38 @@ class LiveNavTests(unittest.TestCase):
         self.app.continue_exploring()
         self.assertNotIn('return_live', self.app.project.data)
 
+    def test_auto_capture_waits_for_overlap_and_new_ground_and_shows_focus(self):
+        count = len(self.app.project.data['images'])
+        with patch('flakeid.manual.cameraui.LiveCamera', NavCamera):
+            NavCamera.x = 100                       # entirely inside ground that is already photographed
+            view = self.app.begin_capture()
+            view.gate.seconds = .05
+            view.confirmed.set(True)
+            self.assertTrue(view.overlap_gate.get())
+            self.wait_until(lambda: '拍过' in view.status.get())
+            self.assertIn('暂不自动抓拍', view.status.get())
+            self.assertIn('清晰度', view.focus_text.get())
+            self.assertEqual(view.nav.hint['level'], 'covered')
+            self.assertEqual(len(self.app.project.data['images']), count)
+            NavCamera.x = 400                       # 17 % new ground, 83 % overlap: worth a photo
+            self.wait_until(lambda: len(self.app.project.data['images']) == count + 1)
+            self.assertTrue(view.captured)
+            view.close()
+
+    def test_unlocatable_view_is_not_captured_automatically_but_manual_capture_still_works(self):
+        count = len(self.app.project.data['images'])
+        with patch('flakeid.manual.cameraui.LiveCamera', NavCamera):
+            NavCamera.source = texture(seed=77)     # nothing overlaps the map
+            view = self.app.begin_capture()
+            view.gate.seconds = .05
+            view.confirmed.set(True)
+            self.wait_until(lambda: '对不上' in view.status.get())
+            self.assertIn('暂不自动抓拍', view.status.get())
+            self.assertEqual(len(self.app.project.data['images']), count)
+            view.overlap_gate.set(False)            # the operator may still start a new, unconnected area
+            self.wait_until(lambda: len(self.app.project.data['images']) == count + 1)
+            view.close()
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -113,9 +113,52 @@ class LivePositioner:
         row, result = best
         self.last = row['record']['id']
         xy = np.array(row['xy_px']) + result['shift_px']
-        return dict(timing, status='located', component_id=row['component_id'], xy_px=xy.tolist(), size_px=[ref_w, ref_h],
-                    reference_id=row['record']['id'], inliers=result['inliers'], residual_px=result['residual_px'],
-                    live_size_px=[frame.shape[1], frame.shape[0]])
+        found = dict(timing, status='located', component_id=row['component_id'], xy_px=xy.tolist(), size_px=[ref_w, ref_h],
+                     reference_id=row['record']['id'], inliers=result['inliers'], residual_px=result['residual_px'],
+                     live_size_px=[frame.shape[1], frame.shape[0]])
+        found.update(coverage(found, [r for r in self.refs if r['component_id'] == row['component_id']]))
+        return found
+
+
+def coverage(position, refs, cell=8):
+    """How much of the live view the placed photos already cover.
+
+    best_overlap: largest overlap with a single photo as a fraction of the view (what stitching needs);
+    covered: fraction covered by all photos together (1 - covered is new ground).
+    """
+    x0, y0 = position['xy_px']
+    w, h = position['size_px']
+    grid = np.zeros((max(1, int(round(h / cell))), max(1, int(round(w / cell)))), bool)
+    best = 0.0
+    for row in refs:
+        rx, ry = row['xy_px']
+        rw, rh = row['record']['width'], row['record']['height']
+        left, right = max(x0, rx), min(x0 + w, rx + rw)
+        top, bottom = max(y0, ry), min(y0 + h, ry + rh)
+        if right <= left or bottom <= top:
+            continue
+        best = max(best, (right - left) * (bottom - top) / float(w * h))
+        grid[int((top - y0) / cell):int(np.ceil((bottom - y0) / cell)),
+             int((left - x0) / cell):int(np.ceil((right - x0) / cell))] = True
+    return dict(best_overlap=float(best), covered=float(grid.mean()))
+
+
+def overlap_hint(position, empty_map, min_overlap, margin=0.08, min_new=0.15):
+    """Can a photo taken now be stitched, and does it add anything?  level: ok / low / covered / none / lost / first."""
+    if empty_map:
+        return dict(level='first', allowed=True, text='地图上还没有照片：这是第一张，可以拍')
+    if position is None or position.get('status') != 'located':
+        return dict(level='lost', allowed=False,
+                    text='当前画面与已拍区域对不上，现在拍很可能拼不上。回到有重叠的视野；要开新区域请手动抓拍')
+    overlap, new = position['best_overlap'], 1 - position['covered']
+    info = dict(overlap=overlap, new=new)
+    if overlap < min_overlap:
+        return dict(info, level='none', allowed=False, text='与已拍照片重叠只有 %.0f%%，拼不上；向已拍区域移回一点' % (100 * overlap))
+    if overlap < min_overlap + margin:
+        return dict(info, level='low', allowed=False, text='重叠 %.0f%%，偏少，容易拼接失败；向已拍区域移回一点' % (100 * overlap))
+    if new < min_new:
+        return dict(info, level='covered', allowed=False, text='新增面积只有 %.0f%%，这里几乎拍过了；移到新的区域' % (100 * new))
+    return dict(info, level='ok', allowed=True, text='可以拍：与已拍重叠 %.0f%%，新增 %.0f%%' % (100 * overlap, 100 * new))
 
 
 def view_centre(position):

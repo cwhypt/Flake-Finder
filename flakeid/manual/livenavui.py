@@ -12,11 +12,12 @@ import cv2
 from PIL import Image, ImageTk
 
 from .catalogue import position as target_position
-from .liveposition import (LivePositioner, centering_tolerance_px, guidance, map_items, render_map, to_frame_px,
-                           to_thumbnail)
+from .liveposition import (LivePositioner, centering_tolerance_px, guidance, map_items, overlap_hint, render_map,
+                           to_frame_px, to_thumbnail)
 from .livefeedback import COLORS
 
 TARGET_COLOR, RETURN_COLOR = '#00e5ff', '#ff4081'
+HINT_COLORS = dict(ok='#218739', first='#218739', low='#b87900', covered='#b87900', none='#c62828', lost='#c62828')
 MAP_SIDE = 300
 
 
@@ -39,12 +40,17 @@ class NavigationPanel(ttk.Frame):
         self.rendered = None          # dict(component_id, signature, image, origin_px, scale)
         self.wanted = None            # (component_id, signature) of the render job in flight
         self.guidance = dict(state='lost', text='正在定位…')
+        self.hint = None              # overlap_hint of the latest result (capture window only)
         self.last_status = None
         self.bitmap = None
         self.title = tk.StringVar(value='位置（相对图片坐标，不是载物台坐标）')
         ttk.Label(self, textvariable=self.title, wraplength=300).pack(anchor='w')
         self.text = tk.StringVar(value='正在定位…')
         ttk.Label(self, textvariable=self.text, wraplength=300, font=('Microsoft YaHei UI', 11, 'bold')).pack(anchor='w', pady=4)
+        self.cover = tk.StringVar()
+        self.cover_label = ttk.Label(self, textvariable=self.cover, wraplength=300)
+        if goal_kind == 'auto':
+            self.cover_label.pack(anchor='w')
         self.canvas = tk.Canvas(self, width=MAP_SIDE, height=MAP_SIDE * 3 // 4, background='#202027', highlightthickness=0)
         self.canvas.pack(pady=4)
         ttk.Label(self, wraplength=300, foreground='#666666',
@@ -87,13 +93,14 @@ class NavigationPanel(ttk.Frame):
             self.dirty = False
         self.fed, self.busy = now, True
         # The debug recorder is looked up here, on the Tk thread (it reads a Tk variable).
-        threading.Thread(target=self.work, args=(frame.copy(), self.app.debug_recorder()), daemon=True).start()
+        threading.Thread(target=self.work, args=(frame.copy(), self.app.debug_recorder(), now), daemon=True).start()
 
-    def work(self, frame, recorder=None):
+    def work(self, frame, recorder=None, fed_at=0.0):
         try:
             result = self.positioner.locate(frame)
         except Exception as exc:    # a failed match must never break the live view
             result = dict(status='lost', reason='定位出错：%s' % exc)
+        result['fed_at'] = fed_at
         if recorder is not None:
             self.record(recorder, frame, result)
         with self.lock:
@@ -116,6 +123,18 @@ class NavigationPanel(ttk.Frame):
                 recorder.event('debug_error', error=repr(exc))
             except Exception:
                 pass
+
+    def gate(self, since):
+        """May an automatic photo be taken?  Needs a locate result from a frame taken after the view settled
+        (monotonic time `since`) that shows enough overlap and new ground.  An empty map always allows the first photo."""
+        if not self.positioner.refs:
+            return True, ''
+        with self.lock:
+            position = self.position
+        if position is None or position.get('fed_at', 0.0) < since:
+            return False, '画面已稳定，正在与已拍区域对位…'
+        hint = overlap_hint(position, False, self.positioner.settings.min_overlap)
+        return hint['allowed'], hint['text']
 
     def map_changed(self):
         self.dirty = True
@@ -161,6 +180,14 @@ class NavigationPanel(ttk.Frame):
         else:
             text = self.guidance['text']
         self.text.set(text)
+        self.hint = None
+        if self.goal_kind == 'auto':
+            if position is None and self.positioner.refs:
+                self.cover.set('正在定位…')
+            else:
+                self.hint = overlap_hint(position, not self.positioner.refs, self.positioner.settings.min_overlap)
+                self.cover.set(self.hint['text'])
+            self.cover_label.configure(foreground=HINT_COLORS.get(self.hint['level'], '#666666') if self.hint else '#666666')
         recorder = self.app.debug_recorder()
         if recorder is not None and recorder.due('guidance', 0.5):
             recorder.event('guidance', goal_kind=self.goal_kind, goals=found, goal=goal and goal['label'],
@@ -202,7 +229,8 @@ class NavigationPanel(ttk.Frame):
             x0, y0 = to_thumbnail(rendered, position['xy_px'])
             x1, y1 = to_thumbnail(rendered, [position['xy_px'][0] + position['size_px'][0],
                                              position['xy_px'][1] + position['size_px'][1]])
-            self.canvas.create_rectangle(x0, y0, x1, y1, outline=COLORS['green'], width=2)
+            colour = HINT_COLORS.get(self.hint['level'], COLORS['green']) if self.hint else COLORS['green']
+            self.canvas.create_rectangle(x0, y0, x1, y1, outline=colour, width=2)
         for key, item in found.items():
             if item['component_id'] != rendered['component_id']:
                 continue

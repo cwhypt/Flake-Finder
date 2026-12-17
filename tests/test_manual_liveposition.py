@@ -7,8 +7,8 @@ import numpy as np
 
 from flakeid.manual.config import Settings
 from flakeid.manual.images import write_image
-from flakeid.manual.liveposition import (LivePositioner, centering_tolerance_px, guidance, map_items, render_map,
-                                         to_frame_px, view_centre)
+from flakeid.manual.liveposition import (LivePositioner, centering_tolerance_px, coverage, guidance, map_items,
+                                         overlap_hint, render_map, to_frame_px, view_centre)
 from flakeid.manual.localmap import Locator, state
 from flakeid.manual.project import Project
 from test_manual import TEST_TMP, texture
@@ -74,6 +74,25 @@ class LivePositionTests(unittest.TestCase):
         self.assertFalse(guidance(position, goal(900, 0), tolerance)['inside_view'])
         self.assertEqual(guidance(position, dict(component_id='other', xy_px=[0, 0]), tolerance)['state'], 'other_map')
         self.assertEqual(guidance(dict(status='lost', reason='x'), goal(0, 0), tolerance)['state'], 'lost')
+
+    def test_coverage_and_overlap_hints(self):
+        # Placed photos: x 0..600 and 300..900 (y 0..500).  A live view at x=150 lies inside their union.
+        inside = self.live.locate(self.source[:500, 150:750])
+        self.assertAlmostEqual(inside['covered'], 1.0, places=1)
+        self.assertGreater(inside['best_overlap'], .7)
+        hint = overlap_hint(inside, False, .12)
+        self.assertEqual((hint['level'], hint['allowed']), ('covered', False))      # nothing new to photograph here
+        refs = self.live.refs
+        edge = dict(status='located', xy_px=[800., 0.], size_px=[600, 500])          # 100 px (17 %) of overlap with photo b only
+        np.testing.assert_allclose(coverage(edge, refs)['best_overlap'], 100 * 500 / (600. * 500), atol=.02)
+        for xy, level in (([850., 0.], 'none'), ([800., 0.], 'low'), ([600., 0.], 'ok')):
+            moved = dict(edge, xy_px=xy)
+            moved.update(coverage(moved, refs))
+            self.assertEqual(overlap_hint(moved, False, .12)['level'], level, xy)
+        self.assertTrue(overlap_hint(None, True, .12)['allowed'])                      # first photo of an empty map
+        self.assertEqual(overlap_hint(dict(status='lost'), False, .12)['level'], 'lost')
+        far = dict(edge, xy_px=[5000., 0.])
+        self.assertEqual(coverage(far, refs), dict(best_overlap=0.0, covered=0.0))
 
     def test_map_thumbnail_geometry(self):
         component = next(iter(state(self.project)['nodes'].values()))['component_id']
