@@ -54,6 +54,20 @@ class LivePositionTests(unittest.TestCase):
         self.live.refs = []
         self.assertEqual(self.live.locate(flat)['status'], 'lost')
 
+    def test_memory_is_bounded_excluded_photos_are_skipped_and_overrides_reach_the_references(self):
+        self.assertEqual(self.live.locator.cache_limit, 24)
+        frame = self.source[:500, 150:750]
+        ids = [r['record']['id'] for r in self.live.refs]
+        self.live.exclude = set(ids)
+        self.assertEqual(self.live.locate(frame)['status'], 'lost')
+        self.live.exclude = {ids[0]}
+        self.assertEqual(self.live.locate(frame)['reference_id'], ids[1])
+        tuned = LivePositioner(self.project, 'A', '10x', overrides=dict(min_matches=9999, match_max_size=700))
+        self.assertEqual(tuned.settings.min_matches, 9999)
+        self.assertTrue(all(r['record']['settings']['match_max_size'] == 700 for r in tuned.refs))
+        self.assertEqual(tuned.locate(frame)['status'], 'lost')
+        self.assertEqual(self.project.image(ids[0])['settings']['match_max_size'], 1600)   # the project is never changed
+
     def test_other_objective_photos_are_not_references(self):
         self.assertEqual(len(LivePositioner(self.project, 'A', '50x').refs), 0)
         self.assertEqual(len(LivePositioner(self.project, 'B', '10x').refs), 0)

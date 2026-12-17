@@ -163,6 +163,42 @@ class LiveNavTests(unittest.TestCase):
             self.wait_until(lambda: len(self.app.project.data['images']) == count + 1)
             view.close()
 
+    def test_still_view_is_not_matched_again_and_a_slow_computer_backs_off(self):
+        with patch('flakeid.manual.cameraui.LiveCamera', NavCamera):
+            NavCamera.x = 120
+            view = self.app.begin_centering('target', '50x')
+            view.confirmed.set(True)
+            self.wait_until(lambda: view.nav.position is not None)
+            first = view.nav.result_stamp
+            self.wait_until(lambda: view.nav.reused >= 3)            # the stage is not moving: keep the old result
+            self.assertEqual(view.nav.result_stamp, first)
+            self.assertEqual(view.nav.guidance['state'], 'move')
+            fed = view.nav.position['fed_at']
+            self.wait_until(lambda: view.nav.position['fed_at'] > fed)  # but the result stays "fresh" for the capture gate
+            nav = view.nav
+            base = nav.interval
+            for _ in range(12):
+                nav.adapt(4000.)
+            self.assertGreater(nav.interval, base)
+            self.assertLessEqual(nav.interval, 4.0)
+            self.assertEqual(nav.positioner.max_pairs, 2)
+            for _ in range(40):
+                nav.adapt(100.)
+            self.assertEqual(nav.positioner.max_pairs, 5)
+            self.assertEqual(nav.interval, nav.base_interval)
+            self.assertIn('定位耗时', nav.perf.get())
+            view.close()
+
+    def test_moving_view_is_matched_again(self):
+        with patch('flakeid.manual.cameraui.LiveCamera', NavCamera):
+            NavCamera.x = 120
+            view = self.app.begin_centering('target', '50x')
+            view.confirmed.set(True)
+            self.wait_until(lambda: view.nav.position is not None and view.nav.guidance['state'] == 'move')
+            NavCamera.x = 6
+            self.wait_until(lambda: view.nav.guidance['state'] == 'centred')   # a moved view cannot reuse the old result
+            view.close()
+
 
 if __name__ == '__main__':
     unittest.main()

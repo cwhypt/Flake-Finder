@@ -11,6 +11,7 @@ Nothing here changes what the programme does; it only writes next to the project
 from pathlib import Path
 import json
 import platform
+import queue
 import threading
 import time
 
@@ -51,7 +52,10 @@ class DebugRecorder:
             self.folder = Path(root) / (time.strftime('%Y%m%d-%H%M%S') + '-%d' % suffix)
         (self.folder / 'frames').mkdir(parents=True)
         (self.folder / 'snapshots').mkdir()
-        self.count, self.frames, self.skipped = 0, 0, 0
+        self.count, self.frames, self.skipped, self.dropped = 0, 0, 0, 0
+        self.pending = queue.Queue(maxsize=8)       # frames waiting for the writer thread (encoding is slow on old PCs)
+        self.writer = threading.Thread(target=self.write_frames, daemon=True)
+        self.writer.start()
         self.last = {}
         self.stream = (self.folder / 'events.jsonl').open('a', encoding='utf-8')
         info = dict(started=time.strftime('%Y-%m-%dT%H:%M:%S'), project=str(project_path) if project_path else None,
@@ -80,7 +84,8 @@ class DebugRecorder:
             return True
 
     def frame(self, image, reason, **data):
-        """Keep a frame (BGR uint8) as JPEG; returns its relative name, or None when over budget or on error."""
+        """Keep a frame (BGR uint8, not modified afterwards) as JPEG.  Encoding and writing happen on a writer thread, so
+        the live view never waits for the disk; returns the relative name, or None when over budget or the writer is busy."""
         with self.lock:
             if self.stream is None:
                 return None
@@ -89,18 +94,39 @@ class DebugRecorder:
                 return None
             self.frames += 1
             name = 'frames/%05d_%s.jpg' % (self.frames, ''.join(c if c.isalnum() or c in '-_' else '_' for c in reason))
-        ok, encoded = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 92])
-        if not ok:
-            return None
         try:
-            (self.folder / name).write_bytes(encoded.tobytes())
-        except OSError as exc:
-            self.event('debug_error', error=str(exc))
+            self.pending.put_nowait((name, image, reason, data))
+        except queue.Full:
+            with self.lock:
+                self.dropped += 1
             return None
-        with self.lock:
-            self.used += len(encoded)
-        self.event('frame', file=name, reason=reason, shape=list(image.shape), **data)
         return name
+
+    def write_frames(self):
+        while True:
+            job = self.pending.get()
+            try:
+                if job is None:
+                    return
+                name, image, reason, data = job
+                ok, encoded = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 92])
+                if not ok:
+                    continue
+                (self.folder / name).write_bytes(encoded.tobytes())
+                with self.lock:
+                    self.used += len(encoded)
+                self.event('frame', file=name, reason=reason, shape=list(image.shape), **data)
+            except Exception as exc:        # the log must survive a full disk or a bad frame
+                try:
+                    self.event('debug_error', error=repr(exc))
+                except Exception:
+                    pass
+            finally:
+                self.pending.task_done()
+
+    def flush(self):
+        """Wait until every queued frame is on disk."""
+        self.pending.join()
 
     def snapshot(self, name, data):
         """Copy of project data (or any JSON-able dict) under snapshots/."""
@@ -120,11 +146,15 @@ class DebugRecorder:
         return path.name
 
     def write_summary(self):
-        summary = dict(events=self.count, frames=self.frames, frames_skipped_over_budget=self.skipped, bytes=self.used)
+        summary = dict(events=self.count, frames=self.frames, frames_skipped_over_budget=self.skipped,
+                       frames_dropped_writer_busy=self.dropped, bytes=self.used)
         (self.folder / 'summary.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
         return summary
 
     def close(self):
+        self.flush()
+        self.pending.put(None)
+        self.writer.join(timeout=10)
         self.event('debug_end', events=self.count, frames=self.frames, bytes=self.used)
         with self.lock:
             if self.stream is not None:

@@ -5,7 +5,9 @@ the stitching).  Nothing here writes to the project and nothing is a stage coord
 way the target lies and how far the live view has moved from a remembered view.  Frames of another objective do not match
 (scale differs) and are reported as lost, never forced into a position.
 """
+from collections import OrderedDict
 from copy import deepcopy
+from dataclasses import asdict
 import re
 import time
 
@@ -50,18 +52,27 @@ def map_references(project, sample_group, objective):
 class LivePositioner:
     """Locate frames against a snapshot of the map; `locate` may run in a worker thread, `update_map` on the Tk thread."""
 
-    def __init__(self, project, sample_group, objective, max_pairs=5, settings=None):
+    def __init__(self, project, sample_group, objective, max_pairs=5, settings=None, overrides=None, cache_limit=24):
+        """overrides: Settings fields to change for both the live frame and the reference photos (parameter sweeps);
+        cache_limit: reference descriptors kept in memory (about 3 MB each at 6000 features)."""
         self.project = project                      # only read: asset paths and the project folder
         self.sample_group, self.objective = sample_group, objective
         self.max_pairs = max_pairs
         self.settings = settings or Settings(objective=objective)
-        self.locator = Locator(disk_cache=True)
+        self.overrides = dict(overrides or {})
+        if self.overrides:
+            self.settings = Settings(**dict(asdict(self.settings), **self.overrides))
+        self.locator = Locator(disk_cache=True, cache_limit=cache_limit)
+        self.exclude = set()                        # image ids never used as references (replaying that photo's own frame)
+        self.memo = None                            # dict -> live-frame features cached by `key` (offline replay only)
         self.refs = []
         self.last = None
         self.update_map()
 
     def update_map(self):
         self.refs = map_references(self.project, self.sample_group, self.objective)
+        for row in self.refs:
+            row['record']['settings'].update({k: v for k, v in self.overrides.items() if k in row['record']['settings']})
         if self.last and self.last not in {r['record']['id'] for r in self.refs}:
             self.last = None
 
@@ -73,26 +84,32 @@ class LivePositioner:
             if row['record']['id'] not in seen:
                 seen.add(row['record']['id'])
                 order.append(row)
-        by_id = {r['record']['id']: r for r in self.refs}
+        by_id = {r['record']['id']: r for r in self.refs if r['record']['id'] not in self.exclude}
         if self.last in by_id:
             home = by_id[self.last]
             add(home)
-            for row in self.refs:
+            for row in by_id.values():
                 if row['component_id'] == home['component_id'] and abs(row['xy_px'][0] - home['xy_px'][0]) < row['record']['width'] \
                         and abs(row['xy_px'][1] - home['xy_px'][1]) < row['record']['height']:
                     add(row)
         for row in reversed(self.refs):
-            add(row)
+            if row['record']['id'] not in self.exclude:
+                add(row)
         return order[:self.max_pairs]
 
-    def locate(self, frame):
-        if not self.refs:
-            return dict(status='lost', reason='地图上还没有同倍率的照片')
+    def locate(self, frame, key=None):
         rows = self.candidates()
+        if not rows:
+            return dict(status='lost', reason='地图上还没有同倍率的照片')
         ref_h, ref_w = rows[0]['record']['height'], rows[0]['record']['width']
         picture = frame if frame.shape[:2] == (ref_h, ref_w) else cv2.resize(frame, (ref_w, ref_h), interpolation=cv2.INTER_AREA)
         started = time.perf_counter()
-        own = features(picture, self.settings)
+        memo_key = (key, self.settings.match_max_size, picture.shape) if self.memo is not None and key is not None else None
+        own = self.memo.get(memo_key) if memo_key else None
+        if own is None:
+            own = features(picture, self.settings)
+            if memo_key:
+                self.memo[memo_key] = own
         features_ms = (time.perf_counter() - started) * 1000
         best, tried = None, []
         for row in rows:
@@ -116,7 +133,8 @@ class LivePositioner:
         found = dict(timing, status='located', component_id=row['component_id'], xy_px=xy.tolist(), size_px=[ref_w, ref_h],
                      reference_id=row['record']['id'], inliers=result['inliers'], residual_px=result['residual_px'],
                      live_size_px=[frame.shape[1], frame.shape[0]])
-        found.update(coverage(found, [r for r in self.refs if r['component_id'] == row['component_id']]))
+        found.update(coverage(found, [r for r in self.refs if r['component_id'] == row['component_id']
+                                      and r['record']['id'] not in self.exclude]))
         return found
 
 
@@ -198,6 +216,26 @@ def guidance(position, goal, tolerance_px, pixel_um=None):
     return dict(result, state='move', text='在画面中心的' + '、'.join(parts) + ('' if inside else '（目前在画面外）'))
 
 
+_SMALL = OrderedDict()          # file -> photo reduced to <= 320 px: rebuilding the mini-map after each capture stays cheap
+_SMALL_LIMIT = 300
+
+
+def small_photo(path, side=320):
+    key = str(path)
+    if key in _SMALL:
+        _SMALL.move_to_end(key)
+        return _SMALL[key]
+    image = read_image(path)
+    factor = min(1.0, side / float(max(image.shape[:2])))
+    if factor < 1:
+        image = cv2.resize(image, (max(1, round(image.shape[1] * factor)), max(1, round(image.shape[0] * factor))),
+                           interpolation=cv2.INTER_AREA)
+    _SMALL[key] = image
+    while len(_SMALL) > _SMALL_LIMIT:
+        _SMALL.popitem(last=False)
+    return image
+
+
 def render_map(items, max_side=320):
     """Thumbnail of the placed photos; items are dicts with `file`, `xy_px` and `size_px` (copied from the project)."""
     if not items:
@@ -208,7 +246,7 @@ def render_map(items, max_side=320):
     size = np.maximum(1, np.ceil((high - low) * factor).astype(int))
     canvas = np.full((int(size[1]), int(size[0]), 3), 30, np.uint8)
     for item in items:
-        image = read_image(item['file'])
+        image = small_photo(item['file'])
         x, y = np.clip(np.rint((np.array(item['xy_px']) - low) * factor).astype(int), 0, size - 1)
         w, h = np.minimum(np.maximum(1, np.rint(np.array(item['size_px']) * factor).astype(int)), size - [x, y])
         canvas[y:y + h, x:x + w] = cv2.resize(image, (int(w), int(h)), interpolation=cv2.INTER_AREA)

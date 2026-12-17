@@ -14,7 +14,7 @@ from PIL import Image, ImageTk
 from .catalogue import position as target_position
 from .liveposition import (LivePositioner, centering_tolerance_px, guidance, map_items, overlap_hint, render_map,
                            to_frame_px, to_thumbnail)
-from .livefeedback import COLORS
+from .livefeedback import COLORS, same_view, thumbnail
 
 TARGET_COLOR, RETURN_COLOR = '#00e5ff', '#ff4081'
 HINT_COLORS = dict(ok='#218739', first='#218739', low='#b87900', covered='#b87900', none='#c62828', lost='#c62828')
@@ -26,7 +26,11 @@ class NavigationPanel(ttk.Frame):
 
     def __init__(self, parent, app, objective, goal_kind='auto', detail='50x', interval=0.4):
         super().__init__(parent, padding=6)
-        self.app, self.objective, self.goal_kind, self.detail, self.interval = app, objective, goal_kind, detail, interval
+        self.app, self.objective, self.goal_kind, self.detail, self.base_interval = app, objective, goal_kind, detail, interval
+        self.interval = interval          # adapts to how long a locate takes on this computer
+        self.avg_ms = None
+        self.anchor, self.anchor_time, self.reused = None, 0.0, 0
+        self.signature_checked = 0.0
         self.project = app.project
         self.group = app.group.get().strip()
         self.positioner = LivePositioner(self.project, self.group, objective)
@@ -53,6 +57,8 @@ class NavigationPanel(ttk.Frame):
             self.cover_label.pack(anchor='w')
         self.canvas = tk.Canvas(self, width=MAP_SIDE, height=MAP_SIDE * 3 // 4, background='#202027', highlightthickness=0)
         self.canvas.pack(pady=4)
+        self.perf = tk.StringVar()
+        ttk.Label(self, textvariable=self.perf, wraplength=300, foreground='#888888').pack(anchor='w')
         ttk.Label(self, wraplength=300, foreground='#666666',
                   text='绿框 = 当前画面；青色 = 要看的 flake；粉色 = 记录的原位。\n图上 +X 向右、+Y 向下，不是载物台方向。').pack(anchor='w')
 
@@ -88,9 +94,18 @@ class NavigationPanel(ttk.Frame):
         now = time.monotonic()
         if self.closed or self.busy or now - self.fed < self.interval:
             return
+        current = thumbnail(frame)
+        if (not self.dirty and self.position is not None and self.anchor is not None and now - self.anchor_time < 5.0
+                and same_view(self.anchor, current)):
+            # Nothing moved since the frame that was located: keep its result instead of repeating the SIFT match.
+            with self.lock:
+                self.position = dict(self.position, fed_at=now)
+            self.fed, self.reused = now, self.reused + 1
+            return
         if self.dirty:
             self.positioner.update_map()
             self.dirty = False
+        self.anchor, self.anchor_time = current, now
         self.fed, self.busy = now, True
         # The debug recorder is looked up here, on the Tk thread (it reads a Tk variable).
         threading.Thread(target=self.work, args=(frame.copy(), self.app.debug_recorder(), now), daemon=True).start()
@@ -101,17 +116,27 @@ class NavigationPanel(ttk.Frame):
         except Exception as exc:    # a failed match must never break the live view
             result = dict(status='lost', reason='定位出错：%s' % exc)
         result['fed_at'] = fed_at
+        self.adapt(result.get('total_ms'))
         if recorder is not None:
             self.record(recorder, frame, result)
         with self.lock:
             self.position, self.result_stamp, self.busy = result, self.result_stamp + 1, False
+
+    def adapt(self, milliseconds):
+        """Slow computer: locate less often and against fewer reference photos instead of starving the live view."""
+        if milliseconds is None:
+            return
+        self.avg_ms = milliseconds if self.avg_ms is None else 0.7 * self.avg_ms + 0.3 * milliseconds
+        self.interval = max(self.base_interval, min(4.0, 1.5 * self.avg_ms / 1000.0))
+        self.positioner.max_pairs = 5 if self.avg_ms < 1500 else 3 if self.avg_ms < 3000 else 2
 
     def record(self, recorder, frame, result):
         """Every locate result goes to the log; the frame is kept when the status changes and about once a second."""
         try:
             previous = self.last_status
             self.last_status = result['status']
-            recorder.event('locate', objective=self.objective, refs=len(self.positioner.refs), **result)
+            recorder.event('locate', objective=self.objective, refs=len(self.positioner.refs), interval=self.interval,
+                           avg_ms=self.avg_ms, max_pairs=self.positioner.max_pairs, reused=self.reused, **result)
             if previous != result['status'] or recorder.due('locate_frame', 1.0):
                 brief = {k: result.get(k) for k in ('status', 'reason', 'component_id', 'xy_px', 'size_px',
                                                     'reference_id', 'inliers', 'residual_px')}
@@ -180,6 +205,8 @@ class NavigationPanel(ttk.Frame):
         else:
             text = self.guidance['text']
         self.text.set(text)
+        if self.avg_ms is not None:
+            self.perf.set('定位耗时约 %d ms，每 %.1f 秒一次（随电脑速度自动调整）' % (self.avg_ms, self.interval))
         self.hint = None
         if self.goal_kind == 'auto':
             if position is None and self.positioner.refs:
@@ -216,6 +243,10 @@ class NavigationPanel(ttk.Frame):
         return boxes
 
     def dirty_signature(self, rendered):
+        now = time.monotonic()
+        if now - self.signature_checked < 1.0:     # looking every refresh would walk the whole map ten times a second
+            return False
+        self.signature_checked = now
         items = map_items(self.app.project, rendered['component_id'])
         return rendered['signature'] != tuple(sorted((i['image_id'], tuple(i['xy_px'])) for i in items))
 
