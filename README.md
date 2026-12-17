@@ -41,6 +41,19 @@ the simulator and some examples use (`example images/`).
 
 ## Quick starts
 
+**Manual microscope (no motorised stage):** overlapping 5x/10x photographs can be stitched without stage metadata,
+with adjustable contrast-candidate detection for a new camera. Run `run_manual.bat` on the prepared Windows
+workstation, or `python -m flakeid.manual gui`. See [the manual-microscope quick start](docs/manual-microscope-quickstart.md)
+for capture guidance, objective settings and limitations. This workflow is experimental and does not infer calibrated thickness.
+Portable projects, saved substrate/exclusion/measurement regions and reviewed cross-objective associations are available
+in the [manual-microscope v2 guide](docs/manual-microscope-v2.md), including a local review project for the supplied photographs.
+The [v3 terrace guide](docs/manual-microscope-v3.md) covers uniform-colour region proposals, saved boundaries and
+optional empirical layer-reference experiments; absolute layer accuracy has not been established.
+The default window now opens the [v4 Run workstation](docs/manual-microscope-v4.md): a camera-folder inbox,
+automatic analysis, current-flake workflow, pause/stop controls and reviewed multi-objective photo grouping.
+The [v5 local-map guide](docs/manual-microscope-v5.md) covers incremental image-only positioning, revisit hints,
+manual drag / landmark corrections and target navigation between the map and Run workstation.
+
 **Analysis on a workstation** (Python 3.9+):
 
 ```sh

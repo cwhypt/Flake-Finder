@@ -1,0 +1,16 @@
+{
+  "objective": "10x",
+  "pixel_um": null,
+  "min_contrast": 0.06,
+  "min_area_px": 30,
+  "background_sigma_px": 80.0,
+  "noise_sigma": 4.0,
+  "smooth_sigma_px": 1.0,
+  "border_px": 5,
+  "match_max_size": 1600,
+  "min_matches": 12,
+  "min_inlier_ratio": 0.4,
+  "match_error_px": 3.0,
+  "min_overlap": 0.12,
+  "max_canvas_pixels": 40000000
+}

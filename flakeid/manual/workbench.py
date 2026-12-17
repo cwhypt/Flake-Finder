@@ -1,0 +1,422 @@
+"""Run-centred manual acquisition: folder inbox, latest photo, candidates and current flake."""
+from copy import deepcopy
+from dataclasses import asdict
+from pathlib import Path
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+import cv2
+
+from .acquisition import FolderInbox, capture_context, import_capture, pin_proposal, review_capture
+from .config import Settings
+from .desktop import Desktop
+
+
+class Workbench(Desktop):
+    def __init__(self, root):
+        super().__init__(root)
+        root.title('Flake Finder - Manual scan workstation')
+        self.inbox = None
+        self.running = False
+        self.paused = False
+        self.active_target = None
+        self.capture_entry = None
+        self.internal_attach = False
+        self.latest_detection = None
+        from .localmap import Locator
+        self.locator = Locator()
+        self.proposal_rows = []
+        self.proposal_image_id = None
+        self.run_tab = ttk.Frame(self.tabs, padding=6)
+        self.tabs.insert(0, self.run_tab, text='Run')
+        self.tabs.select(self.run_tab)
+        self.run_state = tk.StringVar(value='Ready - open a project, choose the camera save folder, then Start')
+        ttk.Label(self.run_tab, textvariable=self.run_state, font=('Segoe UI', 11, 'bold'), wraplength=430).pack(fill='x', pady=5)
+        row = ttk.Frame(self.run_tab)
+        row.pack(fill='x')
+        self.start_button = ttk.Button(row, text='Start / resume', command=self.start_run)
+        self.start_button.pack(side='left')
+        ttk.Button(row, text='Pause', command=self.pause_run).pack(side='left', padx=4)
+        ttk.Button(row, text='Stop', command=self.stop_run).pack(side='left')
+        self.progress = ttk.Progressbar(self.run_tab, mode='indeterminate')
+        self.progress.pack(fill='x', pady=5)
+        self.folder = tk.StringVar()
+        ttk.Button(self.run_tab, text='Camera save folder...', command=self.choose_folder).pack(fill='x')
+        ttk.Entry(self.run_tab, textvariable=self.folder).pack(fill='x')
+        self.include_old = tk.BooleanVar(value=False)
+        ttk.Checkbutton(self.run_tab, text='Include existing photos when starting a new watch', variable=self.include_old).pack(anchor='w')
+        row = ttk.Frame(self.run_tab)
+        row.pack(fill='x', pady=4)
+        ttk.Label(row, text='Explore:').pack(side='left')
+        self.explore_lens = ttk.Combobox(row, values=['5x', '10x'], width=7, state='readonly')
+        self.explore_lens.set('10x')
+        self.explore_lens.pack(side='left')
+        ttk.Label(row, text='  Capturing:').pack(side='left')
+        self.capture_lens = ttk.Combobox(row, values=['5x', '10x', '20x', '50x', '100x'], width=8)
+        self.capture_lens.set('10x')
+        self.capture_lens.pack(side='left')
+        self.capture_lens.bind('<<ComboboxSelected>>', lambda event: self.update_run_state())
+        self.flake_label = tk.StringVar(value='Current flake: none - exploring')
+        ttk.Label(self.run_tab, textvariable=self.flake_label, wraplength=430).pack(fill='x', pady=4)
+        target_row = ttk.Frame(self.run_tab)
+        target_row.pack(fill='x')
+        self.flake_choice = ttk.Combobox(target_row, state='readonly', width=30)
+        self.flake_choice.pack(side='left', fill='x', expand=True)
+        ttk.Button(target_row, text='Use flake', command=self.use_flake).pack(side='right')
+        ttk.Button(self.run_tab, text='Continue exploring (return to exploration objective)', command=self.continue_exploring).pack(fill='x', pady=3)
+        candidate_bar = ttk.Frame(self.run_tab)
+        candidate_bar.pack(fill='x')
+        ttk.Label(candidate_bar, text='Candidates (double-click image or row):').pack(side='left')
+        ttk.Button(candidate_bar, text='Analyze photo', command=self.preview).pack(side='right')
+        self.proposals = ttk.Treeview(self.run_tab, columns=('area', 'contrast'), show='tree headings', height=4, selectmode='browse')
+        self.proposals.heading('#0', text='Candidate')
+        self.proposals.heading('area', text='Area px')
+        self.proposals.heading('contrast', text='RGB |C|')
+        self.proposals.column('#0', width=120)
+        self.proposals.column('area', width=85)
+        self.proposals.column('contrast', width=85)
+        self.proposals.pack(fill='x')
+        self.proposals.bind('<<TreeviewSelect>>', self.inspect_proposal)
+        ttk.Button(self.run_tab, text='Keep selected candidate and photograph this flake', command=self.keep_proposal).pack(fill='x')
+        photo_tabs = ttk.Notebook(self.run_tab)
+        photo_tabs.pack(fill='x', pady=4)
+        self.pending = tk.Listbox(photo_tabs, height=3, width=40, exportselection=False)
+        photo_tabs.add(self.pending, text='Awaiting confirmation')
+        self.flake_photos = tk.Listbox(photo_tabs, height=3, width=40, exportselection=False)
+        photo_tabs.add(self.flake_photos, text='Current flake photos')
+        self.flake_photos.bind('<<ListboxSelect>>', self.show_flake_photo)
+        self.pending.bind('<<ListboxSelect>>', self.show_pending)
+        row = ttk.Frame(self.run_tab)
+        row.pack(fill='x')
+        ttk.Button(row, text='Confirm photo belongs to flake', command=lambda: self.review_photo(True)).pack(side='left')
+        ttk.Button(row, text='Reject association', command=lambda: self.review_photo(False)).pack(side='left')
+        self.run_log = tk.Text(self.run_tab, height=4, width=40, state='disabled', wrap='word', font=('Consolas', 9))
+        self.run_log.pack(fill='both', expand=True, pady=5)
+        self.canvas.bind('<Double-Button-1>', self.click_candidate)
+        self.refresh_run_lists()
+        root.after(500, self.tick)
+
+    def log_run(self, message):
+        self.run_log.configure(state='normal')
+        self.run_log.insert('end', message + '\n')
+        self.run_log.see('end')
+        self.run_log.configure(state='disabled')
+
+    def choose_folder(self):
+        if self.running or self.busy:
+            messagebox.showinfo('Camera folder', 'Stop the run before changing its folder.')
+            return
+        folder = filedialog.askdirectory(title='Camera software output folder (original photos)')
+        if folder:
+            self.folder.set(folder)
+            self.inbox = None
+
+    def context(self):
+        context = capture_context(self.project, self.group.get(), self.capture_lens.get(), self.explore_lens.get(), self.active_target)
+        profiles = self.project.data.get('capture_profiles', {})
+        profile = profiles.get(context['objective'])
+        settings = self.get_settings()
+        if settings.objective != context['objective']:
+            settings = Settings(**profile) if profile else Settings(objective=context['objective'])
+        context['settings'] = asdict(settings)
+        return context
+
+    def start_run(self):
+        if self.busy:
+            return
+        if self.project is None:
+            self.new_project()
+            if self.project is None:
+                return
+        try:
+            self.persist_current()
+            context = self.context()
+            if not self.folder.get().strip():
+                raise ValueError('Choose the camera save folder first')
+            folder = Path(self.folder.get()).resolve()
+            asset_dir = (self.project.path.parent / (self.project.path.stem + '_assets')).resolve()
+            if folder == asset_dir or asset_dir in folder.parents:
+                raise ValueError('Choose the camera output folder, not project assets')
+            if self.inbox is None or self.inbox.folder != folder:
+                self.inbox = FolderInbox(folder, self.include_old.get())
+                saved = self.project.data.get('capture_run', {})
+                if saved.get('folder') == str(folder):
+                    self.inbox.restore(saved.get('queue', []))
+            self.running, self.paused = True, False
+            self.project.data['capture_run'] = dict(folder=str(folder), exploration_objective=context['exploration_objective'], queue=self.queue_state())
+            self.project.data.setdefault('capture_profiles', {})[context['objective']] = context['settings']
+            self.project.save()
+            self.tabs.select(self.run_tab)
+            self.log_run('Started: ' + str(folder) + '; select the actual objective before saving each photo.')
+            self.update_run_state()
+        except (ValueError, OSError) as exc:
+            messagebox.showerror('Start run', str(exc))
+
+    def pause_run(self):
+        self.paused = True
+        self.log_run('Paused; queued files keep their original flake/objective context.')
+        self.update_run_state()
+
+    def stop_run(self):
+        self.running = False
+        self.paused = False
+        self.log_run('Stopped. In-flight import may finish; Start resumes the same inbox.')
+        self.update_run_state()
+
+    def update_run_state(self):
+        state = 'Paused' if self.paused and self.running else ('Watching' if self.running else 'Stopped / ready')
+        name = next((c['name'] for c in self.project.data['candidates'] if c['id'] == self.active_target), None) if self.project else None
+        self.flake_label.set('Current flake: ' + (name or 'none - exploring'))
+        queue = len(self.inbox.entries) if self.inbox else 0
+        self.run_state.set('%s | %s | %s | %d waiting' % (state, self.group.get() or 'no sample', self.capture_lens.get(), queue))
+
+    def tick(self):
+        try:
+            if self.running and not self.paused and self.project:
+                context = self.context()
+                ready = self.inbox.poll(context)
+                if not self.busy:
+                    self.checkpoint_queue()
+                if ready and not self.busy:
+                    self.persist_current()
+                    self.capture_entry = ready[0]
+                    entry = deepcopy(ready[0])
+                    project = self.project
+                    self.progress.start(12)
+                    def process():
+                        try:
+                            return dict(result=import_capture(project, entry, self.locator), entry=entry)
+                        except Exception as exc:
+                            return dict(error=str(exc), entry=entry)
+                    self.work(process, 'capture')
+            self.update_run_state()
+        except (ValueError, OSError) as exc:
+            self.paused = True
+            self.log_run('Paused: ' + str(exc))
+            self.update_run_state()
+        self.root.after(500, self.tick)
+
+    def queue_state(self):
+        return [deepcopy(entry) for entry in self.inbox.entries.values()] if self.inbox else []
+
+    def checkpoint_queue(self):
+        if self.project and self.inbox:
+            run = self.project.data.setdefault('capture_run', {})
+            current = self.queue_state()
+            if run.get('queue') != current or run.get('capture_objective') != self.capture_lens.get():
+                run['queue'] = current
+                run['capture_objective'] = self.capture_lens.get()
+                self.project.save()
+
+    def attach_project(self, project):
+        if hasattr(self, 'inbox') and not self.internal_attach:
+            self.running = False
+            self.inbox = None
+            saved = project.data.get('active_capture_target')
+            self.active_target = saved if any(c['id'] == saved for c in project.data['candidates']) else None
+        super().attach_project(project)
+        if hasattr(self, 'folder'):
+            run = project.data.get('capture_run', {})
+            self.folder.set(run.get('folder', self.folder.get()))
+            self.explore_lens.set(run.get('exploration_objective', '10x'))
+            if not self.internal_attach:
+                self.capture_lens.set(run.get('capture_objective', self.explore_lens.get()))
+            self.refresh_run_lists()
+
+    def select(self, event=None):
+        super().select(event)
+        if hasattr(self, 'proposals') and not self.busy:
+            self.latest_detection = None
+            self.refresh_run_lists()
+            self.populate_proposals()
+
+    def populate_proposals(self, rows=None):
+        self.proposals.delete(*self.proposals.get_children())
+        if rows is None:
+            rows = self.project.image(self.current_id).get('detection_proposals', []) if self.project and self.current_id else []
+        self.proposal_rows = rows
+        self.proposal_image_id = self.current_id
+        for index, proposal in enumerate(rows):
+            self.proposals.insert('', 'end', iid=str(index), text='Candidate %s' % proposal['candidate_id'],
+                                  values=(proposal['area_px'], '%.3f' % proposal['contrast_norm']))
+
+    def refresh_run_lists(self):
+        if not hasattr(self, 'flake_choice'):
+            return
+        targets = self.project.data['candidates'] if self.project else []
+        self.run_target_ids = [c['id'] for c in targets]
+        self.flake_choice['values'] = [c['name'] + ' | ' + self.project.image(c['image_id'])['name'] for c in targets]
+        if self.active_target in self.run_target_ids:
+            self.flake_choice.current(self.run_target_ids.index(self.active_target))
+        elif targets:
+            self.flake_choice.current(0)
+        else:
+            self.flake_choice.set('')
+        self.pending.delete(0, 'end')
+        self.flake_photos.delete(0, 'end')
+        self.flake_photo_ids = []
+        self.pending_ids = []
+        if self.project:
+            for record in self.project.data['images']:
+                association = record.get('flake_association')
+                if self.active_target and association and association['target_id'] == self.active_target:
+                    self.flake_photo_ids.append(record['id'])
+                    self.flake_photos.insert('end', record['settings']['objective'] + ' | ' + association['status'] + ' | ' + record['name'])
+                if association and association['status'] == 'pending':
+                    target = next((c for c in targets if c['id'] == association['target_id']), None)
+                    self.pending_ids.append(record['id'])
+                    self.pending.insert('end', record['name'] + ' -> ' + (target['name'] if target else 'removed target'))
+            target = next((c for c in targets if c['id'] == self.active_target), None)
+            if target:
+                record = self.project.image(target['image_id'])
+                self.flake_photo_ids.insert(0, record['id'])
+                self.flake_photos.insert(0, record['settings']['objective'] + ' | target overview | ' + record['name'])
+
+    def use_flake(self):
+        if self.busy or not self.project or self.flake_choice.current() < 0:
+            return
+        self.active_target = self.run_target_ids[self.flake_choice.current()]
+        self.project.data['active_capture_target'] = self.active_target
+        self.project.save()
+        target = next(c for c in self.project.data['candidates'] if c['id'] == self.active_target)
+        record = self.project.image(target['image_id'])
+        self.select_id(record['id'])
+        self.refresh_run_lists()
+        self.log_run('Current flake: ' + target['name'] + '. Select the capture objective, focus and save a photo.')
+        self.update_run_state()
+
+    def continue_exploring(self):
+        if self.busy:
+            return
+        self.active_target = None
+        if self.project:
+            self.project.data.pop('active_capture_target', None)
+            self.project.save()
+        self.capture_lens.set(self.explore_lens.get())
+        self.log_run('Explore next field. Pending detail photos retain their earlier target.')
+        self.refresh_run_lists()
+        self.update_run_state()
+
+    def inspect_proposal(self, event=None):
+        if self.busy or not self.proposals.selection() or self.proposal_image_id != self.current_id:
+            return
+        p = self.proposal_rows[int(self.proposals.selection()[0])]
+        overlay = self.image.copy()
+        x, y, w, h = [p[k] for k in ('bbox_x', 'bbox_y', 'bbox_w', 'bbox_h')]
+        cv2.rectangle(overlay, (x, y), (x + w, y + h), (0, 255, 255), 3)
+        self.show(overlay)
+        self.status.set('Candidate %s | area %d px | RGB contrast %.4f, %.4f, %.4f' %
+                        (p['candidate_id'], p['area_px'], p['contrast_r'], p['contrast_g'], p['contrast_b']))
+
+    def click_candidate(self, event):
+        if self.tabs.select() != str(self.run_tab) or self.busy or self.proposal_image_id != self.current_id:
+            return
+        if self.image is None or self.display_image.shape != self.image.shape:
+            return
+        fx, fy = self.display_factor
+        x, y = self.canvas.canvasx(event.x) * fx, self.canvas.canvasy(event.y) * fy
+        choices = [(p['bbox_w'] * p['bbox_h'], i) for i, p in enumerate(self.proposal_rows)
+                   if p['bbox_x'] <= x < p['bbox_x'] + p['bbox_w'] and p['bbox_y'] <= y < p['bbox_y'] + p['bbox_h']]
+        if choices:
+            _, index = min(choices)
+            self.proposals.selection_set(str(index))
+            self.proposals.see(str(index))
+            self.inspect_proposal()
+
+    def start_roi(self, event):
+        if hasattr(self, 'run_tab') and self.tabs.select() == str(self.run_tab):
+            return
+        super().start_roi(event)
+
+    def keep_proposal(self):
+        if self.busy or not self.project or not self.proposals.selection():
+            return
+        try:
+            if self.proposal_image_id != self.current_id:
+                raise ValueError('Candidate list belongs to a different photo; select it again')
+            proposal = self.proposal_rows[int(self.proposals.selection()[0])]
+            target = pin_proposal(self.project, self.current_id, proposal)
+            self.active_target = target['id']
+            self.project.data['active_capture_target'] = self.active_target
+            self.project.save()
+            self.refresh_regions()
+            self.refresh_choices()
+            self.refresh_run_lists()
+            self.log_run('Kept ' + target['name'] + '; choose the next objective and photograph this flake.')
+            self.update_run_state()
+        except (ValueError, OSError) as exc:
+            messagebox.showerror('Candidate', str(exc))
+
+    def show_pending(self, event=None):
+        if self.busy or not self.pending.curselection():
+            return
+        image_id = self.pending_ids[self.pending.curselection()[0]]
+        self.select_id(image_id)
+        self.pending.selection_set(self.pending_ids.index(image_id))
+        self.status.set('Inspect this photo, then confirm or reject its recorded flake association. Position is not registered yet.')
+
+    def show_flake_photo(self, event=None):
+        if self.busy or not self.flake_photos.curselection():
+            return
+        image_id = self.flake_photo_ids[self.flake_photos.curselection()[0]]
+        self.select_id(image_id)
+
+    def review_photo(self, accept):
+        if self.busy or not self.project:
+            return
+        try:
+            image_id = self.pending_ids[self.pending.curselection()[0]] if self.pending.curselection() else self.current_id
+            review_capture(self.project, image_id, accept)
+            self.project.save()
+            self.refresh_run_lists()
+            self.log_run('Photo association ' + ('confirmed' if accept else 'rejected') + '. This does not confirm an image transform.')
+        except (ValueError, OSError) as exc:
+            messagebox.showerror('Photo association', str(exc))
+
+    def handle_result(self, kind, result):
+        if kind == 'capture':
+            self.progress.stop()
+            entry = result['entry']
+            if 'error' in result:
+                self.inbox.retry(entry)
+                attempts = entry['attempts'] + 1
+                if attempts >= 3:
+                    self.inbox.finish(entry)
+                    self.log_run('Skipped after 3 attempts: ' + Path(entry['path']).name + ': ' + result['error'] + '. Re-import manually or rewrite file to retry.')
+                else:
+                    self.log_run('Waiting / retry: ' + result['error'])
+                self.checkpoint_queue()
+                return True
+            imported = result['result']
+            self.inbox.finish(entry)
+            if imported['duplicate']:
+                self.checkpoint_queue()
+                self.log_run('Duplicate ignored: ' + Path(entry['path']).name)
+                return True
+            self.internal_attach = True
+            try:
+                self.attach_project(imported['project'])
+                self.select_id(imported['image_id'])
+            finally:
+                self.internal_attach = False
+            self.latest_detection = imported['detection']
+            self.show(self.latest_detection['overlay'])
+            self.populate_proposals(self.latest_detection['candidates'])
+            self.refresh_run_lists()
+            self.checkpoint_queue()
+            self.log_run('Received ' + Path(entry['path']).name + ': %d candidates; %s' %
+                         (len(self.proposal_rows), 'confirm flake association below' if entry['context']['target_id'] else 'select a useful flake'))
+            self.update_run_state()
+            return True
+        handled = super().handle_result(kind, result)
+        if kind == 'preview' and self.project and self.current_id:
+            self.project.image(self.current_id)['detection_proposals'] = deepcopy(result['candidates'])
+            self.project.save()
+            self.populate_proposals(result['candidates'])
+        return handled
+
+    def close(self):
+        if not self.busy:
+            self.running = False
+            self.checkpoint_queue()
+        super().close()
