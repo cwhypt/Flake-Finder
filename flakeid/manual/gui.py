@@ -19,6 +19,7 @@ from .stitch import stitch
 class Window:
     def __init__(self, root):
         self.root = root
+        root.bind('<Destroy>', self.cancel_callbacks, add='+')
         root.title("Flake Finder - Manual microscope")
         root.geometry("1180x800")
         self.settings = Settings()
@@ -85,6 +86,15 @@ class Window:
         ttk.Label(root, textvariable=self.status, wraplength=750).pack(side="bottom", fill="x")
         self.original_visible = False
         root.after(100, self.poll)
+
+    def cancel_callbacks(self, event):
+        if event.widget is not self.root:
+            return
+        try:
+            for callback in self.root.tk.call('after', 'info'):
+                self.root.after_cancel(callback)
+        except tk.TclError:
+            pass
 
     def get_settings(self):
         data = {f.name: getattr(self.settings, f.name) for f in fields(Settings)}
@@ -261,6 +271,9 @@ class Window:
                 kind, result = self.events.get_nowait()
                 if kind == "log":
                     self.status.set(result)
+                    continue
+                if kind == 'batch_progress':
+                    self.handle_result(kind,result)
                     continue
                 self.busy = False
                 try:

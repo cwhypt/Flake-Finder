@@ -84,6 +84,8 @@ class FolderInbox:
 
 
 def capture_context(project, sample_group, objective, exploration_objective, target_id=None):
+    from .merges import canonical
+    target_id=canonical(project,target_id)
     group = sample_group.strip()
     if not group:
         raise ValueError('Enter a sample / chip group before starting acquisition')
@@ -131,7 +133,8 @@ def import_capture(project, entry, locator=None):
     record.update(sample_group=context['sample_group'], capture_intent=deepcopy(context),
                   capture_source=str(path), captured_at=time.time())
     if context['target_id']:
-        record['flake_association'] = dict(target_id=context['target_id'], status='pending',
+        from .merges import canonical
+        record['flake_association'] = dict(target_id=canonical(snapshot,context['target_id']), status='pending',
                                           source='operator_capture_context', spatial_registration=False)
     from .analysis import analyze_record
     detection = analyze_record(snapshot, record, photo, settings)
@@ -152,8 +155,9 @@ def import_capture(project, entry, locator=None):
 
 
 def pin_proposal(project, image_id, proposal):
+    from .catalogue import observations
     roi = [int(proposal[k]) for k in ('bbox_x', 'bbox_y', 'bbox_w', 'bbox_h')]
-    existing = next((c for c in project.data['candidates'] if c['image_id'] == image_id and c['roi'] == roi), None)
+    existing = next((c for c in project.data['candidates'] if any(o['image_id']==image_id and o['roi']==roi for o in observations(c))), None)
     if existing:
         return existing
     target = project.add_region(image_id, 'candidate', roi)

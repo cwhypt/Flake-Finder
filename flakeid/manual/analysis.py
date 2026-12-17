@@ -13,6 +13,7 @@ def analyze_record(project, record, photo, settings, mask=None):
     record['settings'] = asdict(settings)
     result = detect(photo, settings, mask, substrate_rois=record.get('substrate_rois', []),
                     exclude_rois=record.get('exclude_rois', []))
+    record.pop('batch_analysis_error',None)
     result['measurements'] = measure_regions(result, record.get('measurement_rois', []))
     result['blob_candidates'] = deepcopy(result['candidates'])
     result['blob_overlay'] = result['overlay'].copy()
@@ -24,6 +25,7 @@ def analyze_record(project, record, photo, settings, mask=None):
     record.pop('detail_warning', None)
     record.pop('detail_review', None)
     record.pop('colour_diagnostics', None)
+    record.pop('original_analysis', None)
     result['analysis_mode'] = 'contrast'
     if original_scale and settings.pixel_um is None:
         result['warnings'].append('Resolution does not match objective calibration; physical scale disabled.')
@@ -53,7 +55,9 @@ def analyze_record(project, record, photo, settings, mask=None):
             result['overlay'] = screening.annotate(photo, candidates)
             result['warnings'].extend(ranked['warnings'])
             result['analysis_mode'] = 'rhombo'
-            record['screening_summary'] = {k: v for k, v in ranked.items() if k != 'candidates'}
+            record['screening_summary'] = {k: v for k, v in ranked.items() if k not in ('candidates', 'original_tables')}
+            if 'original_tables' in ranked:
+                record['original_analysis'] = ranked['original_tables']
             record['screening_summary']['visible_targets'] = len(candidates)
         except Exception as exc:
             record['screening_warning'] = str(exc)

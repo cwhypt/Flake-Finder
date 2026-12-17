@@ -1,5 +1,6 @@
 """Incremental translation maps, independent components and reviewable revisit evidence."""
 from copy import deepcopy
+from collections import OrderedDict
 from dataclasses import asdict
 import hashlib
 import json
@@ -19,7 +20,10 @@ def scope(record):
 
 
 def fingerprint(record):
-    values = dict(scope=scope(record), sha256=record['sha256'], exclude=record.get('exclude_rois', []), mask_file=record.get('mask_file'))
+    values = dict(scope=scope(record), sha256=record['sha256'], exclude=record.get('exclude_rois', []),
+                  mask_file=record.get('mask_file'))
+    if record.get('mask_sha256'):
+        values['mask_sha256']=record['mask_sha256']
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode('utf-8')).hexdigest()
 
 
@@ -130,15 +134,35 @@ def manual_place(project, image_id, reference_id=None, shift_px=None, correspond
 
 
 class Locator:
-    def __init__(self):
-        self.cache = {}
+    def __init__(self,disk_cache=True,cache_limit=128):
+        from .featurecache import FeatureCache
+        if type(cache_limit) is not int or cache_limit<1:
+            raise ValueError('cache_limit must be a positive integer')
+        self.cache = OrderedDict()
+        self.cache_limit=cache_limit
+        self.disk_cache=FeatureCache(disk_cache)
+        self.memory_hits=0
+        self.computed_features=0
 
     def descriptor(self, project, record):
         settings = Settings(**record['settings'])
-        key = (fingerprint(record), settings.match_max_size)
+        from .project import checksum
+        mask_hash=checksum(project.asset(record['mask_file'])) if record.get('mask_file') else None
+        key = (fingerprint(record), settings.match_max_size,mask_hash)
+        if key in self.cache:
+            self.memory_hits+=1
+            self.cache.move_to_end(key)
+            return self.cache[key]
         if key not in self.cache:
+            cached=self.disk_cache.read(project,key,record['width'],record['height'])
+            if cached is not None:
+                self.cache[key]=cached
+                if len(self.cache)>self.cache_limit:
+                    self.cache.popitem(last=False)
+                return cached
             image = read_image(project.asset(record['file']))
             points, descriptors = features(image, settings, record.get('exclude_rois'))
+            self.computed_features+=1
             if record.get('mask_file') and len(points):
                 mask = cv2.imdecode(np.fromfile(str(project.asset(record['mask_file'])), np.uint8), cv2.IMREAD_GRAYSCALE)
                 if mask is None or mask.shape != image.shape[:2]:
@@ -149,8 +173,9 @@ class Locator:
                 keep = mask[xy[:, 1], xy[:, 0]] > 0
                 points, descriptors = points[keep], descriptors[keep]
             self.cache[key] = (points, descriptors)
-            if len(self.cache) > 128:
-                self.cache.pop(next(iter(self.cache)))
+            self.disk_cache.write(project,key,self.cache[key])
+            if len(self.cache) > self.cache_limit:
+                self.cache.popitem(last=False)
         return self.cache[key]
 
     def locate(self, project, image_id, log=lambda message: None, retry=False):
@@ -171,6 +196,7 @@ class Locator:
             data['observations'][image_id] = observation
             return observation
         own = self.descriptor(project, record)
+        before=dict(memory_hits=self.memory_hits,computed=self.computed_features,**self.disk_cache.stats)
         settings = Settings(**record['settings'])
         matches, rejected = [], []
         for ref in references:
@@ -186,6 +212,9 @@ class Locator:
                 rejected.append(entry)
         matches.sort(key=lambda v: (-v['inliers'], v['residual_px']))
         observation = dict(status='unconnected', reason='No reliable overlapping view; keep as an independent region', matches=matches, rejected=rejected)
+        after=dict(memory_hits=self.memory_hits,computed=self.computed_features,**self.disk_cache.stats)
+        observation['feature_cache']={key:after[key]-before[key] for key in after}
+        observation['references_checked']=len(references)
         if matches:
             components = {m['component_id'] for m in matches}
             spread = float(np.max(np.linalg.norm(np.array([m['proposed_xy'] for m in matches]) - matches[0]['proposed_xy'], axis=1)))
@@ -230,6 +259,7 @@ def preview(project, component_id, selected_id=None, max_side=1500):
     size = np.maximum(1, np.ceil((high - low) * factor).astype(int))
     canvas = np.full((int(size[1]), int(size[0]), 3), 30, np.uint8)
     weight = np.zeros(canvas.shape[:2], np.float32)
+    coverage=np.zeros(canvas.shape[:2],np.uint32)
     tiles = []
     for record in records:
         node = nodes[record['id']]
@@ -247,19 +277,23 @@ def preview(project, component_id, selected_id=None, max_side=1500):
                 raise ValueError('Invalid map coverage mask')
             scores *= cv2.resize(mask, tuple(wh), interpolation=cv2.INTER_NEAREST) > 0
         x, y = xy
+        coverage[y:y+wh[1],x:x+wh[0]]+=(scores>0).astype(np.uint32)
         roi = weight[y:y + wh[1], x:x + wh[0]]
         take = scores > roi
         canvas[y:y + wh[1], x:x + wh[0]][take] = tile[take]
         roi[take] = scores[take]
-        tiles.append(dict(image_id=record['id'], rect_px=[int(x), int(y), int(wh[0]), int(wh[1])], status=node['status']))
+        tiles.append(dict(image_id=record['id'], rect_px=[int(x), int(y), int(wh[0]), int(wh[1])], status=node['status'],
+                          selected=record['id']==selected_id))
     for tile in tiles:
         x, y, w, h = tile['rect_px']
         colour = (0, 255, 255) if tile['image_id'] == selected_id else (180, 140, 70)
         cv2.rectangle(canvas, (x, y), (x + w - 1, y + h - 1), colour, 2 if tile['image_id'] == selected_id else 1)
     markers = []
     for target in project.data['candidates']:
-        x, y, w, h = target['roi']
-        source_id = target['image_id']
+        from .catalogue import observations
+        observed=next((o for o in observations(target) if o['image_id'] in {r['id'] for r in records}),None)
+        x, y, w, h = observed['roi'] if observed else target['roi']
+        source_id = observed['image_id'] if observed else target['image_id']
         local_centre = np.array([x + w / 2, y + h / 2])
         if source_id not in {r['id'] for r in records}:
             link = next((link for link in project.data['links'] if link['high_id'] == source_id and link['status'] in ('confirmed', 'manual') and link['low_id'] in {r['id'] for r in records}), None)
@@ -288,4 +322,25 @@ def preview(project, component_id, selected_id=None, max_side=1500):
                           inside_current_view=bool(abs(delta[0]) <= selected['width']/2 and abs(delta[1]) <= selected['height']/2),
                           axes='Image +X is right, +Y is down; not stage travel directions')
     return dict(image=canvas, tiles=tiles, markers=markers, origin_px=low.tolist(), scale=factor, navigation=navigation,
+                coverage=coverage,coverage_stats=dict(covered_preview_px=int((coverage>0).sum()),
+                    overlap_preview_px=int((coverage>1).sum()),max_count=int(coverage.max()),
+                    preview_scale=factor,interpretation='Acquired-image coverage at preview resolution, not focus/analysis quality'),
                 component_id=component_id, coordinate_system='relative image pixels; no stage coordinates')
+
+
+def coverage_overlay(result):
+    """Colour acquisition count while preserving marker geometry at preview resolution."""
+    counts=result['coverage']
+    image=result['image'].copy()
+    colors=np.zeros_like(image)
+    colors[counts==1]=(110,170,70)
+    colors[counts==2]=(20,210,240)
+    colors[counts>=3]=(80,90,240)
+    selected=counts>0
+    image[selected]=np.uint8(.62*image[selected]+.38*colors[selected])
+    for tile in result['tiles']:
+        x,y,w,h=tile['rect_px']
+        cv2.rectangle(image,(x,y),(x+w-1,y+h-1),(0,255,255) if tile.get('selected') else (170,150,90),2 if tile.get('selected') else 1)
+    for marker in result['markers']:
+        cv2.circle(image,tuple(np.rint(marker['position_px']).astype(int)),6,(255,255,255),2)
+    return image

@@ -69,7 +69,7 @@ class MapWorkbench(Workbench):
             self.refresh_map_choices()
 
     def show(self, bgr, scale=None):
-        if getattr(self, 'map_result', None) is not None and bgr is not self.map_result['image']:
+        if getattr(self, 'map_result', None) is not None and bgr is not self.map_result['image'] and bgr is not self.map_result.get('coverage_image'):
             self.map_result = None
         super().show(bgr, scale)
 
@@ -235,7 +235,8 @@ class MapWorkbench(Workbench):
         path = filedialog.asksaveasfilename(defaultextension='.png', filetypes=[('Map preview', '*.png')])
         if path:
             try:
-                write_image(path, self.map_result['image'])
+                displayed=getattr(self,'display_image',None)
+                write_image(path,displayed if displayed is self.map_result.get('coverage_image') else self.map_result['image'])
             except (ValueError, OSError) as exc:
                 messagebox.showerror('Export', str(exc))
 

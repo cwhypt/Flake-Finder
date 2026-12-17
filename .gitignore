@@ -4,6 +4,7 @@ __pycache__/
 *.egg-info/
 .venv/
 .runtime/
+.flakeid-cache/
 .env
 .env.*
 !.env.example

@@ -39,6 +39,7 @@ class Workbench(Desktop):
         self.inbox = None
         self.running = False
         self.paused = False
+        self.pause_reason = None
         self.active_target = None
         self.capture_entry = None
         self.internal_attach = False
@@ -182,6 +183,7 @@ class Workbench(Desktop):
                 if saved.get('folder') == str(folder):
                     self.inbox.restore(saved.get('queue', []))
             self.running, self.paused = True, False
+            self.pause_reason = None
             self.project.data['capture_run'] = dict(folder=str(folder), exploration_objective=context['exploration_objective'], queue=self.queue_state())
             self.project.data.setdefault('capture_profiles', {})[context['objective']] = context['settings']
             self.project.save()
@@ -193,12 +195,14 @@ class Workbench(Desktop):
 
     def pause_run(self):
         self.paused = True
+        self.pause_reason = None
         self.log_run('Paused; queued files keep their original flake/objective context.')
         self.update_run_state()
 
     def stop_run(self):
         self.running = False
         self.paused = False
+        self.pause_reason = None
         self.log_run('Stopped. In-flight import may finish; Start resumes the same inbox.')
         self.update_run_state()
 
@@ -236,6 +240,7 @@ class Workbench(Desktop):
             self.update_run_state()
         except (ValueError, OSError) as exc:
             self.paused = True
+            self.pause_reason = str(exc)
             self.log_run('Paused: ' + str(exc))
             self.update_run_state()
         self.root.after(500, self.tick)
@@ -444,6 +449,33 @@ class Workbench(Desktop):
             messagebox.showerror('Photo association', str(exc))
 
     def handle_result(self, kind, result):
+        if kind == 'batch_progress':
+            receiver,row=result
+            receiver.received(row)
+            return True
+        if kind == 'batch_analysis':
+            self.internal_attach=True
+            try:
+                self.attach_project(result['project'])
+                if result['selected_id']:
+                    self.select_id(result['selected_id'])
+            finally:
+                self.internal_attach=False
+            self.latest_detection=None
+            self.populate_proposals()
+            self.refresh_run_lists()
+            self.refresh_map_choices()
+            result['receiver'].finished(result['run'])
+            if result.get('fatal_error'):
+                result['receiver'].status.set('已恢复最近检查点。批量分析中断：'+result['fatal_error'])
+                self.status.set('批量分析中断，已保留检查点：'+result['fatal_error'])
+                return True
+            self.status.set('%s：%d 张完成，%d 张失败。' % ('批量分析已取消' if result['run']['status']=='cancelled' else '批量分析完成',
+                            result['run']['completed_count'],result['run']['failed_count']))
+            return True
+        if kind == 'catalogue_export':
+            self.status.set('已导出 %d flakes / %d 照片：%s/index.html' % (result['targets'],result['images'],result['directory']))
+            return True
         if kind == 'colour_sample':
             project, sample, receiver = result
             self.project = project

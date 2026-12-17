@@ -4,6 +4,7 @@ from dataclasses import asdict
 from pathlib import Path
 import hashlib
 import json
+import re
 import math
 import os
 import shutil
@@ -88,6 +89,18 @@ class Project:
                     raise ValueError("Project asset is missing: " + record[key])
             if verify_assets and checksum(self.asset(record['file'])) != record.get('sha256'):
                 raise ValueError('Project image checksum changed: ' + record.get('name', record['file']))
+            if verify_assets and record.get('mask_file'):
+                mask_hash=checksum(self.asset(record['mask_file']))
+                if record.get('mask_sha256') and record['mask_sha256']!=mask_hash:
+                    raise ValueError('Project coverage mask checksum changed: '+record['name'])
+                if not record.get('mask_sha256'):
+                    from .localmap import fingerprint
+                    node=d.get('local_map',{}).get('nodes',{}).get(record['id'])
+                    legacy=fingerprint(record)
+                    record['mask_sha256']=mask_hash
+                    if node and node.get('fingerprint')==legacy:
+                        node['fingerprint']=fingerprint(record)
+                record['mask_sha256']=mask_hash
             for key in ('substrate_rois', 'exclude_rois', 'measurement_rois'):
                 rectangles_mask((record['height'], record['width']), record.get(key, []))
         candidates = set()
@@ -163,6 +176,8 @@ class Project:
                       mask_file=copied_mask.relative_to(self.path.parent).as_posix() if copied_mask else None,
                       name=path.name, sha256=sha, width=image.shape[1], height=image.shape[0], settings=asdict(settings),
                       substrate_rois=[], exclude_rois=[], measurement_rois=[])
+        if copied_mask:
+            record['mask_sha256']=checksum(copied_mask)
         self.data['images'].append(record)
         return record
 
@@ -173,8 +188,11 @@ class Project:
             record.setdefault(kind + '_rois', []).append(list(rectangle))
             return rectangle
         if kind == 'candidate':
+            used=[int(match.group(1)) for c in self.data['candidates']
+                  for match in [re.fullmatch(r'Flake (\d+)',c['name'])] if match]
+            number=max(used+[0])+1
             candidate = dict(id=new_id(), image_id=image_id, roi=list(rectangle),
-                             name='Flake %d' % (len(self.data['candidates']) + 1), status='manual_target')
+                             name='Flake %d' % number, status='manual_target')
             self.data['candidates'].append(candidate)
             return candidate
         raise ValueError("Unknown region kind")
@@ -218,10 +236,15 @@ class Project:
         self._validate_link(dict(link, status=status))
         if candidate_id:
             candidate = next((v for v in self.data['candidates'] if v['id'] == candidate_id), None)
-            if candidate is None or candidate['image_id'] not in (link['low_id'], link['high_id']):
+            from .catalogue import observations
+            views=observations(candidate) if candidate else []
+            observation=next((o for o in views if o['image_id']==link['low_id']),None)
+            if observation is None:
+                observation=next((o for o in views if o['image_id']==link['high_id']),None)
+            if candidate is None or observation is None:
                 raise ValueError("The candidate must belong to one of the linked images")
-            if candidate['image_id'] == link['low_id']:
-                x, y, w, h = candidate['roi']
+            if observation['image_id'] == link['low_id']:
+                x, y, w, h = observation['roi']
                 lx, ly, lw, lh = link['rect_px']
                 if min(x + w, lx + lw) <= max(x, lx) or min(y + h, ly + lh) <= max(y, ly):
                     raise ValueError("The candidate does not intersect the linked field")

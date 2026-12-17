@@ -139,7 +139,7 @@ def set_sample_info(project, sample_group, material, oxide_nm, screening="rhombo
     if project.data.get('sample_info', {}).get(group) != info:
         for record in project.data['images']:
             if record.get('sample_group', record.get('source_group', '')) == group:
-                for key in ('detail_analysis', 'detail_warning', 'detail_review', 'colour_diagnostics', 'screening_summary', 'screening_warning',
+                for key in ('detail_analysis', 'detail_warning', 'detail_review', 'colour_diagnostics', 'original_analysis', 'screening_summary', 'screening_warning',
                             'detection_proposals', 'blob_proposals', 'analysis_summary'):
                     record.pop(key, None)
     project.data.setdefault("sample_info", {})[group] = info
@@ -232,9 +232,13 @@ def screen(photo_bgr, settings, sample_info, profile=None, name="manual_photo"):
                 terraces = {t["terrace_id"]: t for t in csv.DictReader(fh)}
     limit = int(profile.get("max_targets", 40))
     cands = [_proposal(i + 1, r, terraces.get(str(r["terrace_id"])), pixel_um) for i, r in enumerate(rows[:limit])]
+    from dataclasses import asdict
+    from .catalogue import clean_json
     return dict(candidates=cands, n_flakes=len(result.flakes), n_terraces=len(result.terraces), n_targets=len(rows),
                 oxide_shift_nm=float(shift), warnings=warnings, pixel_um=pixel_um,
-                substrate_rgb=np.asarray(result._substrate_rgb, float).tolist())
+                substrate_rgb=np.asarray(result._substrate_rgb, float).tolist(),
+                original_tables=clean_json(dict(flakes=[asdict(r) for r in result.flakes],
+                                                terraces=[asdict(r) for r in result.terraces])))
 
 
 def _proposal(rank, row, terrace, pixel_um):

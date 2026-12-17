@@ -107,6 +107,7 @@ class Workspace(MapWorkbench):
         for title, action in [('新建项目', self.new_project), ('打开项目', self.open_project),
                               ('导入照片', self.import_photos), ('保存', self.save_project)]:
             ttk.Button(header, text=title, command=action).pack(side='left', padx=3)
+        ttk.Button(header,text='Flake 结果库',command=self.open_catalogue).pack(side='left',padx=8)
         ttk.Checkbutton(header, text='高级工具', variable=self.advanced,
                         command=self.toggle_advanced).pack(side='right')
         self.project_caption = tk.StringVar(value='尚未打开项目')
@@ -158,6 +159,13 @@ class Workspace(MapWorkbench):
                         variable=self.sample_rhombo).pack(anchor='w')
         self.sample_label = tk.StringVar()
         ttk.Label(self.setup_box, textvariable=self.sample_label, wraplength=345).pack(fill='x')
+        row=ttk.Frame(self.setup_box)
+        row.pack(fill='x',pady=4)
+        ttk.Label(row,text='计划拍摄倍率').pack(side='left')
+        self.planned_objectives=ttk.Entry(row,width=16)
+        self.planned_objectives.insert(0,'10x,50x')
+        self.planned_objectives.pack(side='left',padx=5)
+        ttk.Button(row,text='保存',command=self.save_objective_plan).pack(side='right')
         ttk.Button(self.setup_box, text='选择相机存图文件夹…', command=self.choose_folder).pack(fill='x', pady=3)
         ttk.Label(self.setup_box, textvariable=self.folder, wraplength=345).pack(fill='x')
         ttk.Checkbutton(self.setup_box, text='启动时也导入文件夹中已有照片',
@@ -220,6 +228,10 @@ class Workspace(MapWorkbench):
         self.use_button = ttk.Button(row, text='选用', command=self.use_flake)
         self.use_button.pack(side='right', padx=(4, 0))
         ttk.Label(details, textvariable=self.flake_label, wraplength=335).pack(fill='x', pady=4)
+        self.objective_status=tk.StringVar()
+        ttk.Label(details,textvariable=self.objective_status,wraplength=330).pack(fill='x',pady=3)
+        self.next_objective_button=ttk.Button(details,text='我已切换到下一倍率',command=self.advance_objective)
+        self.next_objective_button.pack(fill='x',pady=(0,4))
         photo_tabs = self.pending.master
         photo_tabs.pack(in_=details, fill='x')
         photo_tabs.lift(details)
@@ -253,6 +265,11 @@ class Workspace(MapWorkbench):
                   wraplength=355).pack(fill='x', pady=(0, 10))
         self.component_choice.pack(fill='x')
         self.component_choice.configure(width=30)
+        self.coverage_enabled=tk.BooleanVar(value=False)
+        ttk.Checkbutton(self.map_tab,text='显示覆盖次数（采图重叠，不代表质量）',variable=self.coverage_enabled,
+                        command=self.show_coverage).pack(anchor='w',pady=5)
+        self.coverage_summary=tk.StringVar()
+        ttk.Label(self.map_tab,textvariable=self.coverage_summary,wraplength=350).pack(fill='x')
         row = ttk.Frame(self.map_tab)
         row.pack(fill='x', pady=6)
         ttk.Button(row, text='查看地图', command=self.show_map).pack(side='left')
@@ -302,6 +319,7 @@ class Workspace(MapWorkbench):
         infer.pack(in_=self.library_tab, anchor='w')
         infer.lift(self.tabs)
         ttk.Button(self.library_tab, text='分析当前照片', command=self.analyze_photo).pack(fill='x', pady=8)
+        ttk.Button(self.library_tab,text='批量分析已有照片…',command=self.open_batch).pack(fill='x',pady=(0,8))
 
     def _viewer(self):
         view = self.canvas.master
@@ -449,6 +467,55 @@ class Workspace(MapWorkbench):
         from .colourui import ColourCalibration
         ColourCalibration(self)
 
+    def open_catalogue(self):
+        if self.busy or not self.project:
+            return
+        from .catalogueui import CatalogueWindow
+        CatalogueWindow(self)
+
+    def open_batch(self):
+        if self.busy or not self.project:
+            return
+        from .batchui import BatchWindow
+        BatchWindow(self)
+
+    def show_coverage(self):
+        if self.busy or self.map_result is None or 'coverage' not in self.map_result:
+            return
+        if self.coverage_enabled.get():
+            from .localmap import coverage_overlay
+            if 'coverage_image' not in self.map_result:
+                self.map_result['coverage_image']=coverage_overlay(self.map_result)
+            self.show(self.map_result['coverage_image'])
+        else:
+            self.show(self.map_result['image'])
+        stats=self.map_result['coverage_stats']
+        overlap=100*stats['overlap_preview_px']/max(1,stats['covered_preview_px'])
+        self.coverage_summary.set('预览中 %.1f%% 已拍区域有重复覆盖，最多 %d 张重叠。\n绿：1 次；黄：2 次；红：≥3 次。空白不是精确扫描边界。' % (overlap,stats['max_count']))
+
+    def save_objective_plan(self):
+        if self.busy or not self.project:
+            return
+        from .objectives import set_plan
+        from tkinter import messagebox
+        try:
+            labels=[label.strip().lower() for label in self.planned_objectives.get().split(',') if label.strip()]
+            set_plan(self.project,labels)
+            self.project.save()
+            self.update_run_state()
+        except (ValueError,OSError) as exc:
+            messagebox.showerror('计划倍率',str(exc))
+
+    def advance_objective(self):
+        if self.busy or not self.project or not self.active_target:
+            return
+        from .objectives import next_objective
+        objective=next_objective(self.project,self.active_target,self.explore_lens.get())
+        if objective:
+            self.capture_lens.set(objective)
+            self.checkpoint_queue()
+            self.update_run_state()
+
     def switch_candidates(self):
         if self.busy or not self.project or not self.current_id:
             return
@@ -488,6 +555,8 @@ class Workspace(MapWorkbench):
     def attach_project(self, project):
         super().attach_project(project)
         if getattr(self, 'ui_ready', False):
+            self.planned_objectives.delete(0,'end')
+            self.planned_objectives.insert(0,','.join(project.data.get('objective_plan',['10x','50x'])))
             if self.image is None:
                 self.welcome.place(relx=.5, rely=.5, anchor='center')
             self.update_run_state()
@@ -516,6 +585,8 @@ class Workspace(MapWorkbench):
         super().refresh_map_choices()
         if not getattr(self, 'ui_ready', False):
             return
+        if self.map_result is None:
+            self.coverage_summary.set('')
         observation = self.project.data.get('local_map', {}).get('observations', {}).get(self.current_id, {}) if self.project else {}
         descriptions = {
             'new_component': '这是一个新区域的起点。继续拍摄有重叠的相邻视野即可扩展地图。',
@@ -533,6 +604,7 @@ class Workspace(MapWorkbench):
         handled = super().handle_result(kind, result)
         if getattr(self, 'ui_ready', False):
             if kind == 'map_preview':
+                self.show_coverage()
                 self.status.set('当前区域共 %d 个视野。黄色边框为选中视野；双击 flake 标记可选用。' % len(result['tiles']))
                 for item in self.map_targets.get_children():
                     if self.map_targets.item(item, 'values') == ('none confirmed',):
@@ -560,6 +632,8 @@ class Workspace(MapWorkbench):
             phase, hint = '正在处理照片…', '处理完成后即可继续选择候选和检查照片。'
         elif self.running and self.paused:
             phase, hint = '采集已暂停', '点击“继续采集”恢复接收相机文件夹中的照片。'
+            if self.pause_reason:
+                hint = '暂停原因：' + self.pause_reason + '\n修正后点击“继续采集”。'
         elif target:
             phase, hint = '拍摄 ' + target['name'], '手动切换物镜并同步下方倍率，对焦拍照；检查新照片后确认归属。'
         elif self.running:
@@ -578,13 +652,22 @@ class Workspace(MapWorkbench):
         enabled(self.keep_button, not self.busy and self.project is not None and bool(self.proposals.selection()))
         enabled(self.use_button, not self.busy and bool(self.run_target_ids))
         enabled(self.return_button, not self.busy and target is not None)
+        from .objectives import checklist,next_objective
+        progress=checklist(self.project,self.active_target) if self.project and self.active_target else []
+        words={'captured':'已拍','pending':'待确认','retake':'需重拍','missing':'未拍'}
+        self.objective_status.set(' · '.join(r['objective']+' '+words[r['state']] for r in progress))
+        objective=next_objective(self.project,self.active_target,self.explore_lens.get()) if progress else None
+        incomplete=any(r['state'] in ('missing','retake') for r in progress)
+        self.next_objective_button.configure(text='我已切换到 %s → 同步拍摄倍率' % objective if objective else
+                                             '计划含低于探索倍率的照片，请检查倍率设置' if incomplete else '各倍率已拍或待确认，可继续探索')
+        enabled(self.next_objective_button,not self.busy and objective is not None)
         association = self.project.image(self.current_id).get('flake_association', {}) if self.project and self.current_id else {}
         record = self.project.image(self.current_id) if self.project and self.current_id else {}
         summary = record.get('analysis_summary', {})
         mode = summary.get('mode', 'contrast')
         self.proposals.configure(displaycolumns=('area', 'contrast', 'layers', 'core') if mode == 'rhombo' and not self.blobs_only.get()
                                  else ('area', 'contrast'))
-        warning = record.get('detail_warning') or record.get('screening_warning')
+        warning = record.get('batch_analysis_error') or record.get('detail_warning') or record.get('screening_warning')
         self.analysis_label.set('识别模式：' + {'rhombo': 'rhombo 排序', 'detail50': '50× 详细分析', 'contrast': '普通对比度候选'}.get(mode, mode)
                                 + ('\n回退原因：' + warning if warning else ''))
         diagnostics = record.get('colour_diagnostics')

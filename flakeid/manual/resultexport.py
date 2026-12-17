@@ -1,0 +1,272 @@
+"""Portable flake reports using original CSV columns, without invented stage data."""
+from copy import deepcopy
+import csv
+import html
+import json
+import math
+from pathlib import Path
+import shutil
+
+import cv2
+import numpy as np
+
+from .catalogue import clean_json, records
+from .images import read_image, write_image
+from .project import checksum
+
+
+def csv_table(path, rows, fields):
+    with Path(path).open('w', newline='', encoding='utf-8-sig') as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields, extrasaction='ignore')
+        writer.writeheader()
+        for row in rows:
+            values={key:clean_json(row.get(key)) for key in fields}
+            for key,value in values.items():
+                if isinstance(value,str) and value.lstrip().startswith(('=','+','-','@')):
+                    values[key]="'"+value
+            writer.writerow(values)
+
+
+def write_json(path, value):
+    Path(path).write_text(json.dumps(clean_json(value), ensure_ascii=False, indent=2, allow_nan=False), encoding='utf8')
+
+
+def thumbnail(image, max_side=600):
+    h, w = image.shape[:2]
+    factor = min(1., max_side/max(h,w))
+    return cv2.resize(image, (max(1,round(w*factor)),max(1,round(h*factor))), interpolation=cv2.INTER_AREA)
+
+
+def compatibility_tables(project, selected):
+    """Emit the original schema. Only observed/computed fields are filled."""
+    flakes, terraces, mapping = [], [], []
+    next_terrace = 1
+    for number, target in enumerate(selected, 1):
+        source = project.image(target['source_image_id'])
+        candidate = target['screening']
+        original = source.get('original_analysis', {})
+        original_flake = next((r for r in original.get('flakes', []) if candidate and r['flake_id']==candidate['flake_id']), None)
+        x,y,w,h = target['roi']
+        row = deepcopy(original_flake) if original_flake else dict(x_px=x+w/2, y_px=y+h/2,
+                    target_x_px=x+w/2, target_y_px=y+h/2, bbox_x_px=x, bbox_y_px=y, bbox_w_px=w, bbox_h_px=h,
+                    material=project.data.get('sample_info',{}).get(target['sample_group'],{}).get('material'),
+                    quality='manual_target_not_segmented')
+        row['flake_id'] = number
+        # Never place local-map coordinates in stage columns.
+        row['stage_x_um'], row['stage_y_um'] = None, None
+        if original_flake is None:
+            scale = source['settings'].get('pixel_um')
+            for p in ('x','y','target_x','target_y'):
+                row[p+'_um'] = row[p+'_px']*scale if scale else None
+            # The target rectangle is a human selection, not a measured mask area.
+            row['area_um2'] = None
+        terrace_ids = []
+        for terrace in original.get('terraces', []):
+            if not candidate or terrace['flake_id'] != candidate['flake_id']:
+                continue
+            t = deepcopy(terrace)
+            t.update(flake_id=number, terrace_id=next_terrace, stage_x_um=None, stage_y_um=None)
+            terraces.append(t)
+            terrace_ids.append(next_terrace)
+            mapping.append(dict(table='terraces', row_id=next_terrace, target_id=target['id'], image_id=source['id'],
+                                original_id=terrace['terrace_id'], objective=source['settings']['objective'],
+                                interpretation='original exploration pipeline; camera layer calibration may be experimental'))
+            next_terrace += 1
+        row['terrace_ids'] = ';'.join(map(str,terrace_ids)) if terrace_ids else None
+        row['n_terraces'] = len(terrace_ids) if terrace_ids else None
+        if original_flake and terrace_ids:
+            old_ids = [t for t in original.get('terraces',[]) if t['flake_id']==candidate['flake_id']]
+            lookup = {old['terrace_id']:new for old,new in zip(old_ids,terrace_ids)}
+            row['best_terrace_id'] = lookup.get(original_flake['best_terrace_id'])
+        flakes.append(row)
+        mapping.append(dict(table='flakes', row_id=number, target_id=target['id'], image_id=source['id'],
+                            original_id=original_flake['flake_id'] if original_flake else None,
+                            objective=source['settings']['objective'], interpretation='manual stable target; stage coordinates unavailable'))
+    return flakes, terraces, mapping
+
+
+def export(project, output, target_ids=None):
+    from ..pipeline import FlakeSummary, Terrace
+    from ..hundred import overlay
+    output = Path(output).resolve()
+    # No writes into the source project's asset tree or over its source files.
+    assets = (project.path.parent/(project.path.stem+'_assets')).resolve()
+    if output == project.path.parent.resolve() or output == assets or assets in output.parents:
+        raise ValueError('Choose a separate empty export directory, not the project/assets directory')
+    if output.exists() and (not output.is_dir() or any(output.iterdir())):
+        raise ValueError('Export directory must be empty')
+    project.validate(verify_assets=True)
+    all_rows = records(project)
+    if target_ids is not None and (not target_ids or set(target_ids)-{r['id'] for r in all_rows}):
+        raise ValueError('Choose existing target IDs to export')
+    rows = [r for r in all_rows if target_ids is None or r['id'] in target_ids]
+    if not rows:
+        raise ValueError('No saved flakes to export')
+    output.mkdir(parents=True, exist_ok=True)
+    write_json(output/'export-state.json',dict(status='incomplete', schema_version=1))
+    (output/'images').mkdir()
+    (output/'flakes').mkdir()
+    (output/'original_tables').mkdir()
+    (output/'maps').mkdir()
+    (output/'vendor').mkdir()
+    vendor=Path(__file__).resolve().parents[1]/'vendor'
+    for name in ('openseadragon.min.js','OPENSEADRAGON_LICENSE.txt'):
+        shutil.copyfile(str(vendor/name),str(output/'vendor'/name))
+    image_ids = {p['image_id'] for r in rows for p in r['photos']}
+    image_rows, files = [], []
+    for image_id in sorted(image_ids):
+        record = project.image(image_id)
+        source = project.asset(record['file'])
+        copied = output/'images'/(image_id+source.suffix.lower())
+        shutil.copyfile(str(source),str(copied))
+        if checksum(copied) != record['sha256']:
+            raise ValueError('Copied photograph checksum mismatch')
+        rgb = read_image(source)
+        thumb_path = output/'images'/(image_id+'-preview.jpg')
+        write_image(thumb_path, thumbnail(rgb))
+        exported = deepcopy(record)
+        # Original capture locations can be private and are not needed to browse.
+        for key in ('capture_source','capture_intent'):
+            exported.pop(key,None)
+        exported['file'] = copied.relative_to(output).as_posix()
+        exported['preview'] = thumb_path.relative_to(output).as_posix()
+        if record.get('mask_file'):
+            mask_source = project.asset(record['mask_file'])
+            mask_dest = output/'images'/(image_id+'-coverage.png')
+            shutil.copyfile(str(mask_source),str(mask_dest))
+            exported['mask_file'] = mask_dest.relative_to(output).as_posix()
+        report = record.get('detail_analysis')
+        if report:
+            marked = output/'images'/(image_id+'-analysis.jpg')
+            write_image(marked, overlay(rgb[..., ::-1],report['regions']))
+            exported['analysis_image'] = marked.relative_to(output).as_posix()
+        original = record.get('original_analysis')
+        if original:
+            csv_table(output/'original_tables'/(image_id+'_flakes.csv'),original['flakes'],list(FlakeSummary.__dataclass_fields__))
+            csv_table(output/'original_tables'/(image_id+'_terraces.csv'),original['terraces'],list(Terrace.__dataclass_fields__))
+        image_rows.append(exported)
+    image_lookup = {r['id']:r for r in image_rows}
+    from .project import Project
+    from .localmap import preview,coverage_overlay
+    selected_ids={r['id'] for r in rows}
+    map_project=Project(project.path,deepcopy(project.data))
+    map_project.data['candidates']=[c for c in map_project.data['candidates'] if c['id'] in selected_ids]
+    map_project.data.pop('active_capture_target',None)
+    for link in map_project.data['links']:
+        if link.get('candidate_id') not in selected_ids:
+            link['candidate_id']=None
+    for component in sorted({r['position']['component_id'] for r in rows if r['position']}):
+        result=preview(map_project,component,max_side=1500)
+        write_image(output/'maps'/(component+'.png'),result['image'])
+        write_image(output/'maps'/(component+'-coverage.png'),coverage_overlay(result))
+        write_json(output/'maps'/(component+'.json'),{key:result[key] for key in
+                   ('origin_px','scale','tiles','markers','coordinate_system','coverage_stats','component_id')})
+        for row in rows:
+            if row['position'] and row['position']['component_id']==component:
+                row['map_image']='maps/'+component+'.png'
+                row['coverage_image']='maps/'+component+'-coverage.png'
+    for row in rows:
+        folder = output/'flakes'/row['id']
+        folder.mkdir()
+        source = project.image(row['source_image_id'])
+        image = read_image(project.asset(source['file']))
+        x,y,w,h = row['roi']
+        write_image(folder/'overview.jpg',thumbnail(image[y:y+h,x:x+w]))
+        marked = image.copy()
+        cv2.rectangle(marked,(x,y),(x+w-1,y+h-1),(0,220,255),3)
+        write_image(folder/'context.jpg',thumbnail(marked,1200))
+        row['thumbnail'] = (folder/'overview.jpg').relative_to(output).as_posix()
+        row['context_image'] = (folder/'context.jpg').relative_to(output).as_posix()
+        write_json(folder/'flake.json',dict(target=row, photos=[image_lookup[p['image_id']] for p in row['photos']]))
+    flakes,terraces,mapping = compatibility_tables(project,rows)
+    csv_table(output/'flakes.csv',flakes,list(FlakeSummary.__dataclass_fields__))
+    csv_table(output/'terraces.csv',terraces,list(Terrace.__dataclass_fields__))
+    summary_fields = ['id','name','sample_group','decision','quality','layers','layer_source','layers_verified','clean_um2','score','tier','pending_count','notes']
+    csv_table(output/'manual_flakes.csv',rows,summary_fields)
+    photo_csv = [dict(target_id=r['id'],**p) for r in rows for p in r['photos']]
+    csv_table(output/'photos.csv',photo_csv,['target_id','image_id','name','objective','ownership','quality'])
+    write_json(output/'table-mapping.json',mapping)
+    write_json(output/'catalogue.json',dict(schema_version=1, targets=rows,images=image_rows,
+               coordinate_system='relative image pixels only; stage coordinates unavailable',
+               colour_calibration=deepcopy(project.data.get('colour_calibration',{})),
+               objective_calibrations=deepcopy(project.data.get('objective_calibrations',{})),
+               target_merges=deepcopy(project.data.get('target_merges',[]))))
+    write_html(output/'index.html',rows,image_lookup)
+    write_viewer(output,image_rows,rows)
+    (output/'README.txt').write_text('Open index.html offline. Original photographs are copied byte-for-byte.\n'
+        'flakes.csv and terraces.csv use the original column schemas, but manual/missing measurements stay blank.\n'
+        'stage_x_um/stage_y_um are blank. Map positions belong to independent image-pixel components in catalogue.json.\n'
+        'manual_flakes.csv contains 50x clean area, review, notes and unverified layer references.\n'
+        'Original per-image pipeline tables, when available, are in original_tables/.\n'
+        'This is a manual report bundle, not a guaranteed input bundle for the original designer/viewer.\n',encoding='utf8')
+    for path in sorted(output.rglob('*')):
+        if path.is_file() and path.name not in ('manifest.json','export-state.json'):
+            files.append(dict(path=path.relative_to(output).as_posix(),sha256=checksum(path),bytes=path.stat().st_size))
+    write_json(output/'manifest.json',dict(schema_version=1,files=files))
+    write_json(output/'export-state.json',dict(status='complete', schema_version=1,targets=len(rows),images=len(image_rows)))
+    return dict(directory=str(output), targets=len(rows), images=len(image_rows))
+
+
+def write_html(path, rows, images):
+    cards = []
+    esc = lambda s: html.escape(str(s if s is not None else '—'),quote=True)
+    labels=dict(keep='保留',review='待复核',reject='拒绝',undecided='未决定',overview='探索图',confirmed='已确认',
+                pending='待确认',rejected='已拒绝',accepted='已接受',retake='需重拍',unreviewed='未复核')
+    for row in rows:
+        photos = []
+        for p in row['photos']:
+            image = images[p['image_id']]
+            analysis = '<a href="%s">分析轮廓</a>' % esc(image['analysis_image']) if image.get('analysis_image') else ''
+            photos.append('<figure><a href="viewer.html?image=%s&amp;target=%s"><img loading="lazy" src="%s" alt="%s"></a><figcaption>%s · %s · %s<br><a href="%s">原始文件</a> · %s</figcaption></figure>' %
+                          (esc(image['id']),esc(row['id']),esc(image['preview']),esc(p['name']),esc(p['objective']),esc(labels.get(p['ownership'],p['ownership'])),esc(labels.get(p['quality'],p['quality'])),esc(image['file']),analysis))
+        cards.append('<article data-search="%s" data-decision="%s"><header><img src="%s" alt="目标缩略图"><div><h2>%s</h2><p>%s · %s · %s</p></div></header>'
+                     '<p>层数参考：%s（未经验证） · clean area：%s µm² · score：%s · 质量：%s</p><p class="note">%s</p><p>%s</p>'
+                     '<a href="%s">探索位置</a> · <a href="flakes/%s/flake.json">完整记录/轮廓</a>%s<div class="photos">%s</div></article>' %
+                     (esc(' '.join([row['name'],row['sample_group'],row['notes']]).casefold()),esc(row['decision']),esc(row['thumbnail']),
+                      esc(row['name']),esc(row['sample_group']),esc(row['id']),esc(labels.get(row['decision'],row['decision'])),esc(row['layers']),esc(row['clean_um2']),
+                      esc(row['score']),esc(labels.get(row['quality'],row['quality'])),esc(row['notes']),
+                      esc(' · '.join(r['objective']+' '+{'captured':'已拍','pending':'待确认','retake':'需重拍','missing':'未拍'}[r['state']] for r in row['checklist'])),
+                      esc(row['context_image']),esc(row['id']),
+                      (' · <a href="%s">局部地图</a> · <a href="%s">覆盖次数</a>' % (esc(row['map_image']),esc(row['coverage_image']))) if row.get('map_image') else '',
+                      ''.join(photos)))
+    page = '''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flake Finder · 手动显微镜结果</title><style>
+body{font:15px system-ui,sans-serif;margin:0;background:#f6f5fa;color:#24202e}main{max-width:1250px;margin:auto;padding:24px}
+h1{color:#5631a8}nav{position:sticky;top:0;background:#fff;padding:12px;border-bottom:1px solid #ddd;display:flex;gap:12px;flex-wrap:wrap}
+input,select{font:inherit;padding:8px;border:1px solid #bbb;border-radius:5px}article{background:#fff;padding:20px;margin:16px 0;border:1px solid #dedbe8;border-radius:10px}
+header{display:flex;gap:18px;align-items:center}header img{width:130px;height:100px;object-fit:contain;background:#242027}
+.photos{display:flex;gap:14px;flex-wrap:wrap}.photos figure{width:260px;margin:12px 0}.photos img{width:260px;height:195px;object-fit:contain;background:#242027}
+.note{white-space:pre-wrap}a{color:#5631a8}figcaption{overflow-wrap:anywhere}.hint{color:#655d73}
+</style><main><h1>Flake Finder · 结果库</h1><p class="hint">所有层数均保留来源与未验证状态。照片归属、质量复核、空间配准分别记录；待确认/拒绝照片不参与本 flake 的最佳质量汇总。地图位置不是电动台坐标。</p>
+<nav><input id="search" type="search" placeholder="搜索 flake、样品或备注"><select id="decision"><option value="all">全部决定</option><option value="keep">保留</option><option value="review">待复核</option><option value="reject">拒绝</option><option value="undecided">未决定</option></select><span id="count"></span><a href="manual_flakes.csv">结果 CSV</a><a href="flakes.csv">原版字段 CSV</a></nav>'''+''.join(cards)+'''
+<script>function filter(){let q=document.getElementById('search').value.toLocaleLowerCase(),d=document.getElementById('decision').value,n=0;document.querySelectorAll('article').forEach(c=>{let visible=c.dataset.search.includes(q)&&(d==='all'||c.dataset.decision===d);c.hidden=!visible;if(visible)n++});document.getElementById('count').textContent=n+' flakes'}document.getElementById('search').addEventListener('input',filter);document.getElementById('decision').addEventListener('change',filter);filter();</script></main></html>'''
+    Path(path).write_text(page,encoding='utf8')
+
+
+def write_viewer(output,images,targets):
+    data=[dict(id=r['id'],name=r['name'],objective=r['settings']['objective'],file=r['file'],
+               width=r['width'],height=r['height'],analysis=r.get('analysis_image'),
+               pixel_um=r['settings'].get('pixel_um'),warnings=r.get('detail_analysis',{}).get('warnings',[])) for r in images]
+    encoded=json.dumps(data,ensure_ascii=False,allow_nan=False).replace('<','\\u003c').replace('>','\\u003e').replace('&','\\u0026')
+    observations=[dict(id=t['id'],name=t['name'],image_id=o['image_id'],roi=o['roi']) for t in targets for o in t['observations']]
+    target_data=json.dumps(observations,ensure_ascii=False,allow_nan=False).replace('<','\\u003c').replace('>','\\u003e').replace('&','\\u0026')
+    (output/'viewer-data.js').write_text('window.FLAKE_REPORT_IMAGES='+encoded+';window.FLAKE_REPORT_TARGETS='+target_data+';',encoding='utf8')
+    page=r'''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flake Finder · 图像检查</title><style>body{margin:0;font:15px system-ui;background:#202027;color:#eee}header{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:#fff;color:#222;padding:10px}button,select{font:inherit;padding:6px}#viewer{height:calc(100vh - 135px);min-height:300px}a{color:#6638aa}#info{padding:8px;white-space:pre-wrap;font-size:13px}</style>
+<header><a href="index.html">← 结果库</a><select id="image"></select><select id="target"><option value="">全部已标记目标</option></select><label><input type="checkbox" id="analysis">分析轮廓</label><button id="fit">适应</button><button id="actual">1:1</button><button id="full">全屏</button><a id="original">原始文件</a></header><div id="viewer"></div><div id="info"></div>
+<script src="vendor/openseadragon.min.js"></script><script src="viewer-data.js"></script><script>
+const images=window.FLAKE_REPORT_IMAGES,choice=document.getElementById('image'),toggle=document.getElementById('analysis');
+const targets=window.FLAKE_REPORT_TARGETS,targetChoice=document.getElementById('target');
+images.forEach(im=>{let option=document.createElement('option');option.value=im.id;option.textContent=im.objective+' · '+im.name;choice.appendChild(option)});
+let requested=new URLSearchParams(location.search).get('image');if(images.some(im=>im.id===requested))choice.value=requested;
+let requestedTarget=new URLSearchParams(location.search).get('target');
+const viewer=OpenSeadragon({id:'viewer',showNavigationControl:false,showNavigator:true,crossOriginPolicy:false,maxZoomPixelRatio:8});
+function current(){return images.find(im=>im.id===choice.value)}
+function showTargets(focus){let im=current();if(!im)return;viewer.clearOverlays();let selected=null;targets.filter(t=>t.image_id===im.id).forEach(t=>{let box=document.createElement('div');box.style.border='2px solid #e3d530';box.style.boxSizing='border-box';box.title=t.name;let r=viewer.viewport.imageToViewportRectangle(...t.roi);viewer.addOverlay({element:box,location:r});if(t.id===targetChoice.value)selected=r});if(focus&&selected)viewer.viewport.fitBounds(new OpenSeadragon.Rect(selected.x-selected.width*.35,selected.y-selected.height*.35,selected.width*1.7,selected.height*1.7),true);}
+function populateTargets(){targetChoice.textContent='';let all=document.createElement('option');all.value='';all.textContent='全部已标记目标';targetChoice.appendChild(all);targets.filter(t=>t.image_id===choice.value).forEach(t=>{let option=document.createElement('option');option.value=t.id;option.textContent=t.name;targetChoice.appendChild(option)});if(targets.some(t=>t.image_id===choice.value&&t.id===requestedTarget))targetChoice.value=requestedTarget;}
+function open(){let im=current();if(!im)return;toggle.disabled=!im.analysis;viewer.open({type:'image',url:toggle.checked&&im.analysis?im.analysis:im.file});
+document.getElementById('original').href=im.file;document.getElementById('info').textContent=im.width+'×'+im.height+' px · '+(im.pixel_um?im.pixel_um+' µm/px（来自项目标定）':'像素尺寸未标定')+' · 滚轮缩放、拖动平移。分析轮廓为 JPEG 预览，原图文件保持不变。\n'+im.warnings.join('\n');}
+viewer.addHandler('open',()=>showTargets(false));choice.addEventListener('change',()=>{toggle.checked=false;populateTargets();open()});targetChoice.addEventListener('change',()=>showTargets(true));toggle.addEventListener('change',()=>{let center=viewer.viewport.getCenter(),zoom=viewer.viewport.getZoom();viewer.addOnceHandler('open',()=>{viewer.viewport.panTo(center,true);viewer.viewport.zoomTo(zoom,null,true)});open()});
+document.getElementById('fit').onclick=()=>viewer.viewport.goHome();document.getElementById('actual').onclick=()=>viewer.viewport.zoomTo(viewer.viewport.imageToViewportZoom(1));document.getElementById('full').onclick=()=>viewer.setFullScreen(!viewer.isFullPage());populateTargets();viewer.addOnceHandler('open',()=>showTargets(Boolean(targetChoice.value)));open();
+</script></html>'''
+    (output/'viewer.html').write_text(page,encoding='utf8')

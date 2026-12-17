@@ -7,7 +7,7 @@ import time
 
 
 def invalidate(record):
-    for key in ('detail_analysis', 'detail_warning', 'detail_review', 'colour_diagnostics', 'screening_summary',
+    for key in ('detail_analysis', 'detail_warning', 'detail_review', 'colour_diagnostics', 'original_analysis', 'screening_summary',
                 'screening_warning', 'detection_proposals', 'blob_proposals', 'analysis_summary'):
         record.pop(key, None)
 
