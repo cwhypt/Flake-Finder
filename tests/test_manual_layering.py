@@ -8,7 +8,7 @@ import sys
 import unittest
 
 CORE = ('analysis', 'screening', 'detail', 'localmap', 'acquisition', 'catalogue', 'resultexport', 'project',
-        'objectives', 'colourcal', 'review', 'config', 'images', 'crossscale', 'chipnotes')
+        'objectives', 'colourcal', 'review', 'config', 'images', 'crossscale', 'chipnotes', 'labelexport')
 OPTIONAL = {'batch', 'merges', 'demo', 'guided', 'desktop', 'workbench', 'workspace', 'gui', 'mapworkbench', 'alignment'}
 CODE = '''
 import importlib, sys

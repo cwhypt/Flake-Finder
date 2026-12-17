@@ -34,8 +34,12 @@ def main():
     ap.add_argument("--images", default="example images")
     ap.add_argument("-o", "--out", default="flakeid/profiles/scorer.json")
     ap.add_argument("--cache", help="npz with extracted features (skip the pipeline runs)")
+    ap.add_argument("--scans", help="JSON {stem: {material, oxide_nm, pixel_um, file}} instead of the built-in SCANS "
+                                    "(tools/export_manual_labels.py writes it for a manual microscope project)")
     a = ap.parse_args()
     R = json.load(open(a.labels))
+    scans_info = json.load(open(a.scans)) if a.scans else None
+    scan_list = ({k: (v["material"], v["oxide_nm"]) for k, v in scans_info.items()} if scans_info else SCANS)
 
     if a.cache and Path(a.cache).exists():
         z = np.load(a.cache, allow_pickle=True)
@@ -44,11 +48,15 @@ def main():
         X = X[:, :len(FEATURES)]           # older caches carried extra trailing columns
     else:
         rows = []
-        for stem, (mat, ox) in SCANS.items():
+        for stem, (mat, ox) in scan_list.items():
             lab = [r for r in R if r["item"]["scan"] == stem]
             if not lab:
                 continue
-            res = find_flakes(Path(a.images) / f"{stem}.jpg", mat, ox, include_rejected=True)
+            if scans_info:
+                res = find_flakes(Path(a.images) / scans_info[stem]["file"], mat, ox, include_rejected=True,
+                                  pixel_um=scans_info[stem]["pixel_um"])
+            else:
+                res = find_flakes(Path(a.images) / f"{stem}.jpg", mat, ox, include_rejected=True)
             tmin, tmax = res.params["thickness_range_nm"]
             T = np.array([[f.target_x_um, f.target_y_um] for f in res.terraces])
             n_miss = 0
