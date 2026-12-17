@@ -82,6 +82,25 @@ class ViewerBrowserTests(unittest.TestCase):
                     self.assertGreater(dist, 5)
                     press('Escape')
                     self.assertEqual(page.inner_text('#readout'), '')
+                    # Orientation key (the original viewer's R; no mirrors) persists across photos; the hash remembers the view
+                    state = lambda: page.evaluate('viewer.viewport.getRotation()')
+                    self.assertEqual(state(), 0)
+                    press('r'); self.assertEqual(state(), 90)
+                    press('R'); press('R'); self.assertEqual(state(), 270)
+                    press('r'); press('r'); self.assertEqual(state(), 90)
+                    press('ArrowRight')
+                    page.wait_for_timeout(600)
+                    self.assertEqual(state(), 90)
+                    self.assertIn('image=' + flakes[1]['photos'][0]['image_id'], page.evaluate('decodeURIComponent(location.hash)'))
+                    press('M')                                  # measuring still reports photo pixels when rotated
+                    for fx, fy in ((0.40, 0.45), (0.55, 0.60)):
+                        page.mouse.click(box['x'] + box['width'] * fx, box['y'] + box['height'] * fy)
+                        page.wait_for_timeout(400)
+                    found = re.search(r'A \(([\d.]+), ([\d.]+)\) px · B \(([\d.]+), ([\d.]+)\) px · 距离 ([\d.]+) px', page.inner_text('#readout'))
+                    self.assertTrue(found, page.inner_text('#readout'))
+                    ax, ay, bx, by, dist = map(float, found.groups())
+                    self.assertAlmostEqual(dist, ((bx - ax) ** 2 + (by - ay) ** 2) ** .5, delta=0.2)
+                    press('Escape')
                     browser.close()
             finally:
                 server.shutdown()

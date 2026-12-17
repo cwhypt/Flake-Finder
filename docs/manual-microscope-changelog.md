@@ -26,3 +26,4 @@
 | 设计器调研 | 读设计器源码后确认其 run 构建不能用于手动显微镜；导出新增 `designer_import.csv/txt`（对应设计器的 Import flake 窗口）；文档与 next-steps 同步 |
 | retake 列表 | 两种导出都写 `data/retake.csv`（对应原版 `<piece>_retake.csv`：每个未拍/需重拍/归属待确认的倍率及原因） |
 | 查看器测距 | 离线查看器：`M` 测距（A、B 两点，px 与 µm）、光标读数（相对照片左上角），对应原版查看器的 Measure 和光标坐标；无头 Chrome 测试 |
+| 查看器旋转与深链 | 离线查看器：`R`/`r` 旋转 90°（各照片保持）、网址 `#image=…&target=…` 记住当前照片；镜像（原版 H/V）没做，因为 OpenSeadragon 4.1 的镜像不带动覆盖层（实测 flake 框错位）；无头 Chrome 测试 |

@@ -372,6 +372,7 @@ const targets=window.FLAKE_REPORT_TARGETS,targetChoice=document.getElementById('
 images.forEach(im=>{let option=document.createElement('option');option.value=im.id;option.textContent=im.objective+' · '+im.name;choice.appendChild(option)});
 let requested=new URLSearchParams(location.search).get('image');if(images.some(im=>im.id===requested))choice.value=requested;
 let requestedTarget=new URLSearchParams(location.search).get('target');
+{let hash=new URLSearchParams(location.hash.slice(1)),hi=hash.get('image'),ht=hash.get('target');if(hi&&images.some(im=>im.id===hi))choice.value=hi;if(ht)requestedTarget=ht}
 const viewer=OpenSeadragon({id:'viewer',showNavigationControl:false,showNavigator:true,crossOriginPolicy:false,maxZoomPixelRatio:8});
 function current(){return images.find(im=>im.id===choice.value)}
 function showTargets(focus){let im=current();if(!im)return;viewer.clearOverlays();let selected=null;targets.filter(t=>t.image_id===im.id).forEach(t=>{let box=document.createElement('div');box.style.border='2px solid #e3d530';box.style.boxSizing='border-box';box.title=t.name;let r=viewer.viewport.imageToViewportRectangle(...t.roi);viewer.addOverlay({element:box,location:r});if(t.id===targetChoice.value)selected=r});if(focus&&selected)viewer.viewport.fitBounds(new OpenSeadragon.Rect(selected.x-selected.width*.35,selected.y-selected.height*.35,selected.width*1.7,selected.height*1.7),true);}
@@ -381,7 +382,7 @@ document.getElementById('original').href=im.file;document.getElementById('info')
 viewer.addHandler('open',()=>showTargets(false));choice.addEventListener('change',()=>{toggle.checked=false;populateTargets();open()});targetChoice.addEventListener('change',()=>showTargets(true));toggle.addEventListener('change',()=>{let center=viewer.viewport.getCenter(),zoom=viewer.viewport.getZoom();viewer.addOnceHandler('open',()=>{viewer.viewport.panTo(center,true);viewer.viewport.zoomTo(zoom,null,true)});open()});
 const flakes=window.FLAKE_REPORT_FLAKES||[];NAVIGATION_PLACEHOLDER
 let nav={flake:0,photo:-1};
-function showFlake(state){let flake=flakes[state.flake],photo=flake.photos[state.photo];if(!photo||!images.some(im=>im.id===photo.image_id))return;nav=state;choice.value=photo.image_id;toggle.checked=false;requestedTarget=flake.id;populateTargets();targetChoice.value=flake.id;viewer.addOnceHandler('open',()=>showTargets(true));open();}
+function showFlake(state){let flake=flakes[state.flake],photo=flake.photos[state.photo];if(!photo||!images.some(im=>im.id===photo.image_id))return;nav=state;choice.value=photo.image_id;toggle.checked=false;requestedTarget=flake.id;populateTargets();targetChoice.value=flake.id;rememberView();viewer.addOnceHandler('open',()=>showTargets(true));open();}
 // Measure (the original viewer's M): click A, then B; the distance in px and, with a calibrated scale, in um.  Points are kept in
 // the original photograph's pixels (the analysis preview may be a different size: scaled by the tile source's size).
 let meas=null;
@@ -405,8 +406,19 @@ new OpenSeadragon.MouseTracker({element:viewer.canvas,moveHandler:e=>{if(meas!==
 viewer.addHandler('canvas-click',e=>{if(meas===null||!e.quick||!viewer.world.getItemCount())return;e.preventDefaultAction=true;if(meas.length>=2)meas=[];
   meas.push(toPhoto(viewer.viewport.viewerElementToImageCoordinates(e.position)));drawMeasure()});
 viewer.addHandler('open',()=>{if(meas!==null){meas=[];drawMeasure()}});
+// Orientation (the original viewer's R): rotate by 90 degrees, kept for every photo so it can match what the eyepiece shows.
+// The original's H / V mirrors are left out: OpenSeadragon 4.1 does not move its overlays (flake boxes, measure marks) with a mirror.
+let orient={rot:0};
+function applyOrient(){viewer.viewport.setRotation(orient.rot,true)}
+viewer.addHandler('open',applyOrient);
+function reorient(change){change();applyOrient();if(meas!==null)drawMeasure()}
+// A link that returns to the flake and photo shown (hash only, so it also works from a file:// page)
+function rememberView(){try{history.replaceState(null,'','#image='+encodeURIComponent(choice.value)+(targetChoice.value?'&target='+encodeURIComponent(targetChoice.value):''))}catch(e){}}
+choice.addEventListener('change',rememberView);targetChoice.addEventListener('change',rememberView);
 document.addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey)return;let tag=(document.activeElement||{}).tagName;if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT')return;
 if(e.key==='m'||e.key==='M'){setMeasure(meas===null);e.preventDefault();return}
+if(e.key==='r'||e.key==='R'){reorient(()=>{orient.rot=(orient.rot+(e.key==='r'?90:270))%360});e.preventDefault();return}
+
 if(e.key==='Escape'){if(meas!==null)setMeasure(false);else viewer.viewport.goHome();return}
 if(!flakes.length)return;let shown=flakes.findIndex(f=>f.photos.some(p=>p.image_id===choice.value));let index=flakes.findIndex(f=>f.id===targetChoice.value);if(index<0)index=Math.max(0,shown);let at=flakes[index].photos.findIndex(p=>p.image_id===choice.value);nav={flake:index,photo:at>=0?at:preferred(flakes[index])};
 let next=navigate(flakes,nav,e.key);if(next){e.preventDefault();showFlake(next)}});
