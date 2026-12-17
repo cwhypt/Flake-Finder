@@ -126,6 +126,8 @@ class WorkspaceTests(unittest.TestCase):
     def test_small_window_has_scroll_access_to_controls_and_visible_image_tools(self):
         self.project()
         app = self.app
+        app.full_workbench.set(True)
+        app.toggle_workbench()
         self.root.geometry('1100x740')
         self.root.deiconify()
         self.root.update()

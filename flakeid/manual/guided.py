@@ -1,0 +1,536 @@
+"""One decision at a time, shared by real acquisition and the synthetic tutorial."""
+from copy import deepcopy
+import tkinter as tk
+from tkinter import filedialog, ttk
+
+import cv2
+
+from .acquisition import review_capture
+from .images import read_image
+from .objectives import checklist
+
+
+class GuidedSession:
+    def __init__(self, app):
+        self.app = app
+        self.project_path = app.project.path
+        self.demo = bool(app.project.data.get('simulation'))
+        self.closed, self.timer = False, None
+        self.stage, self.signature = None, None
+        self.return_view, self.selected_photo = None, None
+        self.exported = None
+        self.window = tk.Toplevel(app.root)
+        self.window.title('Flake Finder · ' + ('演示引导' if self.demo else '逐步采集'))
+        self.window.geometry('960x740')
+        self.window.minsize(760, 640)
+        self.window.transient(app.root)
+        self.window.protocol('WM_DELETE_WINDOW', self.close)
+        self.window.bind('<Escape>', lambda e: self.close())
+        self.title = tk.StringVar()
+        self.hint = tk.StringVar()
+        self.notice = tk.StringVar()
+        ttk.Label(self.window, textvariable=self.title, padding=(20, 12),
+                  font=('Microsoft YaHei UI', 17, 'bold')).pack(fill='x')
+        ttk.Label(self.window, textvariable=self.hint, wraplength=700,
+                  padding=(20, 0, 20, 10), justify='left').pack(fill='x')
+        self.body = ttk.Frame(self.window, padding=(20, 0))
+        self.body.pack(fill='both', expand=True)
+        ttk.Label(self.window, textvariable=self.notice, wraplength=700,
+                  padding=(20, 8)).pack(fill='x')
+        footer = ttk.Frame(self.window, padding=(20, 0, 20, 14))
+        footer.pack(fill='x')
+        self.secondary = ttk.Frame(footer)
+        self.secondary.pack(fill='x', pady=(0, 8))
+        action_row = ttk.Frame(footer)
+        action_row.pack(fill='x')
+        self.watch_button = ttk.Button(action_row, text='暂停接收照片', command=self.toggle_watch)
+        # A visible focus ring and a single primary action in every step.
+        self.spotlight = tk.Frame(action_row, highlightthickness=3, highlightbackground='#b88a00', bd=0)
+        self.spotlight.pack(side='right')
+        self.primary = ttk.Button(self.spotlight, style='Accent.TButton', command=self.act)
+        self.primary.pack(padx=3, pady=3)
+        self.window.bind('<Return>', self.enter)
+        self.window.grab_set()
+        self.go('intro' if self.demo else 'lens' if app.active_target else 'explore' if app.running else 'setup')
+        self.timer = self.window.after(250, self.poll)
+
+    def enter(self, event):
+        # Return in an entry edits/commits that control, never confirms ownership.
+        if event.widget.winfo_class() not in ('Entry', 'TEntry', 'Text', 'TCombobox', 'Listbox'):
+            if event.widget is self.primary or event.widget is self.window:
+                self.act()
+                return 'break'
+
+    def button(self, text, action):
+        ttk.Button(self.secondary, text=text, command=action).pack(side='left', padx=(0, 8))
+
+    def go(self, stage):
+        if self.closed:
+            return
+        self.stage, self.signature = stage, None
+        self.notice.set('演示：黄色边框是当前该按的按钮。图片已预先生成；真实使用时由你移动、对焦和拍照。'
+                        if self.demo else '黄色边框是当前操作；可关闭此窗口，之后从“继续流程”回来。')
+        for widget in self.body.winfo_children() + self.secondary.winfo_children():
+            widget.destroy()
+        titles = dict(intro='演示 1 · 从低倍率开始', setup='1 · 设置这次采集', connect='1 · 选择照片来源',
+                      explore='2 · 探索并选择 flake', lens='3 · 原位切换物镜',
+                      photo='4 · 检查新照片的归属', quality='5 · 保留照片或重拍',
+                      return_low='6 · 返回低倍率继续探索', map='7 · 查看探索地图',
+                      results='8 · 保存与导出结果', done='本轮流程完成')
+        self.title.set(titles[stage])
+        handlers = dict(intro=self.intro, setup=self.setup, connect=self.connect, explore=self.explore,
+                        lens=self.lens, photo=self.photo, quality=self.quality,
+                        return_low=self.return_low, map=self.map_page,
+                        results=self.results, done=self.done)
+        handlers[stage]()
+        self.primary.focus_set()
+        if getattr(self, 'fit_pending', None):
+            self.window.after_cancel(self.fit_pending)
+        self.fit_pending = self.window.after_idle(self.fit_preview)
+
+    def fit_preview(self):
+        self.fit_pending = None
+        self.window.update_idletasks()
+        for name in ('preview_pane', 'reference_pane'):
+            pane = getattr(self, name, None)
+            if pane is not None and pane.winfo_exists():
+                pane.fit()
+
+    def action(self, label, fn, enabled=True):
+        self.on_action = fn
+        self.primary.configure(text=label, state='normal' if enabled else 'disabled')
+
+    def act(self):
+        if self.closed or self.app.busy or str(self.primary.cget('state')) == 'disabled':
+            return
+        try:
+            self.on_action()
+        except (ValueError, OSError) as exc:
+            self.notice.set('尚未完成：' + str(exc))
+
+    def preview(self):
+        from .reviewui import PhotoPane
+        self.preview_pane = PhotoPane(self.body)
+        self.preview_pane.pack(fill='both', expand=True, pady=5)
+
+    def picture(self, record, roi=None):
+        image = read_image(self.app.project.asset(record['file']))
+        if roi:
+            x, y, w, h = roi
+            cv2.rectangle(image, (int(x), int(y)), (int(x+w), int(y+h)), (0, 230, 255), 3)
+        self.set_picture(image, record['id'], record['name'])
+
+    def set_picture(self, image, key=None, title='局部地图 · 相对图片位置'):
+        self.preview_pane.load(image, key or id(image), title)
+
+    def intro(self):
+        self.hint.set('将练习：10× 找 flake → 原位 50× → 确认照片 → 返回 10× → 看地图 → 导出。\n'
+                      '不会连接相机，也不会把模拟比例尺、层数或坐标当成实测数据。每一步都由你点击确认。')
+        self.preview()
+        self.picture(self.app.project.image(self.app.project.data['demo_start_image_id']))
+        self.action('开始练习 →', lambda: self.go('explore'))
+
+    def setup(self):
+        app = self.app
+        self.hint.set('默认使用 graphite / 285 nm、10× 探索和原位 50×。先确认样品，再选择相机存图文件夹。\n'
+                      '像素尺寸和颜色校准可稍后在完整工作台设置；缺少标定时不会给出可靠层数。')
+        self.sample = tk.StringVar(value=app.group.get().strip() or '样品 1')
+        self.material = tk.StringVar(value=app.sample_material.get() or 'graphite')
+        self.oxide = tk.StringVar(value=app.sample_oxide.get() or '285')
+        self.low = tk.StringVar(value=app.explore_lens.get() or '10x')
+        for label, variable, choices in [('样品名称', self.sample, None),
+                                          ('材料', self.material, ['graphite', 'hbn', 'tmd']),
+                                          ('氧化层 / nm', self.oxide, None),
+                                          ('探索倍率', self.low, ['5x', '10x'])]:
+            row = ttk.Frame(self.body, padding=(0, 7))
+            row.pack(fill='x')
+            ttk.Label(row, text=label, width=16).pack(side='left')
+            control = ttk.Combobox(row, textvariable=variable, values=choices, state='readonly') if choices else ttk.Entry(row, textvariable=variable)
+            control.pack(side='left', fill='x', expand=True)
+        self.action('使用这些设置 →', self.save_setup)
+
+    def save_setup(self):
+        from .screening import set_sample_info
+        from .objectives import set_plan
+        app = self.app
+        if not self.sample.get().strip():
+            raise ValueError('请填写样品名称')
+        set_sample_info(app.project, self.sample.get().strip(), self.material.get(), float(self.oxide.get()),
+                        'rhombo' if app.sample_rhombo.get() else 'off')
+        app.group.set(self.sample.get().strip())
+        app.sample_material.set(self.material.get())
+        app.sample_oxide.delete(0, 'end')
+        app.sample_oxide.insert(0, self.oxide.get())
+        app.explore_lens.set(self.low.get())
+        app.capture_lens.set(self.low.get())
+        if app.active_target:
+            app.continue_exploring()
+        plan = list(app.project.data.get('objective_plan') or [self.low.get(), '50x'])
+        if self.low.get() not in plan:
+            plan.append(self.low.get())
+        set_plan(app.project, plan)
+        app.planned_objectives.delete(0, 'end')
+        app.planned_objectives.insert(0, ','.join(app.project.data['objective_plan']))
+        app.project.save()
+        self.go('connect')
+
+    def connect(self):
+        self.hint.set('接收相机照片前，请手动切到 %s 并对焦。默认从存图文件夹接收新照片，相机由原拍照软件控制。\n'
+                      '没有相机时，也可以选择导入已有的 5×／10× 照片。' % self.app.explore_lens.get())
+        self.source = tk.StringVar(value='camera')
+        ttk.Radiobutton(self.body, text='接收相机存图文件夹（默认）', variable=self.source,
+                        value='camera').pack(anchor='w', pady=15)
+        ttk.Radiobutton(self.body, text='导入已有照片', variable=self.source,
+                        value='files').pack(anchor='w', pady=15)
+        self.action('选择来源并继续 →', self.connect_source)
+
+    def connect_source(self):
+        if self.source.get() == 'files':
+            self.external(self.app.import_photos)
+            if self.app.busy or self.app.project.data['images']:
+                self.go('explore')
+        else:
+            self.external(self.app.begin_capture)
+            if self.app.running and not self.app.paused:
+                self.go('explore')
+
+    def explore(self):
+        self.hint.set('在低倍率下移动、对焦并保存照片；选择感兴趣的候选后，按黄色按钮。\n'
+                      '保留后先不要移动载物台，在同一位置拍高倍率。普通对比度候选仍需人工判断。')
+        self.preview()
+        self.photo_choice = ttk.Combobox(self.body, state='readonly')
+        self.photo_choice.pack(fill='x', pady=4)
+        self.photo_choice.bind('<<ComboboxSelected>>', lambda e: self.select_overview())
+        self.choices = tk.Listbox(self.body, height=4, exportselection=False)
+        self.choices.pack(fill='x', pady=5)
+        self.choices.bind('<<ListboxSelect>>', lambda e: self.choose_candidate())
+        if not self.demo:
+            self.button('导入已有照片…', lambda: self.external(self.app.import_photos))
+            self.button('开始／继续接收相机照片…', self.watch)
+            self.button('结束本轮 →', lambda: self.go('map'))
+        self.refresh_explore()
+
+    def watch(self):
+        self.external(self.app.begin_capture)
+        if self.app.running and not self.app.paused:
+            self.notice.set('正在接收：手动移动、对焦，在相机软件中保存照片；新候选会显示在这里。')
+
+    def refresh_explore(self):
+        app = self.app
+        records = [r for r in app.project.data['images'] if r['settings']['objective'] in ('5x', '10x')
+                   and r.get('sample_group', r.get('source_group', '')) == app.group.get().strip()]
+        if self.demo:
+            record = app.project.image(app.project.data['demo_start_image_id'])
+        else:
+            record = next((r for r in records if r['id'] == app.current_id), records[-1] if records else None)
+        signature = (record['id'], repr(record.get('detection_proposals', [])), len(app.project.data['candidates'])) if record else None
+        if signature == self.signature and signature is not None:
+            return
+        self.signature = signature
+        self.overview_rows = records
+        self.photo_choice['values'] = [r['name'] for r in records]
+        if record and record['id'] in [r['id'] for r in records]:
+            self.photo_choice.current([r['id'] for r in records].index(record['id']))
+        self.choices.delete(0, 'end')
+        self.candidate_options = []
+        self.overview_id = record['id'] if record else None
+        if record:
+            self.overview_id = record['id']
+            for target in app.project.data['candidates']:
+                if target['image_id'] == record['id']:
+                    self.candidate_options.append(('target', target))
+                    self.choices.insert('end', target['name']+' · 已保存')
+            for proposal in record.get('detection_proposals', []):
+                self.candidate_options.append(('proposal', proposal))
+                self.choices.insert('end', '候选 %s · 面积 %s px' % (proposal.get('flake_id', proposal.get('candidate_id', '?')), proposal['area_px']))
+            self.picture(record)
+        if self.candidate_options:
+            self.choices.selection_set(0)
+            self.choose_candidate()
+            self.action('保留选中 flake，原位拍高倍率 →', self.keep)
+        else:
+            self.action('识别这张照片中的候选 →', self.analyze, bool(record))
+            if not record:
+                self.notice.set('还没有低倍率照片。请先开始接收相机照片，或导入已有照片。')
+            else:
+                self.notice.set('没有可用候选：可重新识别或换视野；识别参数可在完整工作台调整。')
+
+    def select_overview(self):
+        if self.app.busy or self.photo_choice.current() < 0:
+            return
+        self.app.select_id(self.overview_rows[self.photo_choice.current()]['id'])
+        self.signature = None
+        self.refresh_explore()
+
+    def choose_candidate(self):
+        selected = self.choices.curselection()
+        if not selected:
+            return
+        kind, value = self.candidate_options[selected[0]]
+        roi = value['roi'] if kind == 'target' else [value[k] for k in ('bbox_x', 'bbox_y', 'bbox_w', 'bbox_h')]
+        self.picture(self.app.project.image(self.overview_id), roi)
+
+    def analyze(self):
+        self.app.select_id(self.overview_id)
+        self.app.analyze_photo()
+
+    def keep(self):
+        from .acquisition import pin_proposal
+        selected = self.choices.curselection()
+        if not selected:
+            return
+        app = self.app
+        if app.current_id != self.overview_id:
+            app.select_id(self.overview_id)
+        self.return_view = dict(image_id=self.overview_id, scale=1/app.display_factor[0],
+                                x=app.canvas.xview()[0], y=app.canvas.yview()[0])
+        kind, value = self.candidate_options[selected[0]]
+        target = value if kind == 'target' else pin_proposal(app.project, self.overview_id, value)
+        app.active_target = target['id']
+        app.project.data['active_capture_target'] = target['id']
+        app.project.save()
+        app.refresh_run_lists()
+        app.update_run_state()
+        self.go('lens')
+
+    def lens(self):
+        rows = checklist(self.app.project, self.app.active_target)
+        pending = next((r for r in rows if r['state'] == 'pending'), None)
+        missing = next((r for r in rows if r['state'] in ('missing', 'retake')), None)
+        self.objective = (pending or missing or {}).get('objective', '50x')
+        if not pending and not missing:
+            self.go('return_low')
+            return
+        self.hint.set('保持载物台在当前 flake。手动切换到 %s，先按下面按钮确认，再对焦、拍照。\n'
+                      '软件不能检测或转动物镜；确认前请不要保存新倍率的照片。' % self.objective)
+        ttk.Label(self.body, text=self.objective, font=('Segoe UI', 64, 'bold'), anchor='center').pack(fill='both', expand=True)
+        self.action('我已切换到 %s →' % self.objective, self.confirm_lens)
+
+    def confirm_lens(self):
+        self.app.capture_lens.set(self.objective)
+        self.app.checkpoint_queue()
+        self.app.update_run_state()
+        self.go('photo')
+
+    def photo(self):
+        from .reviewui import PhotoPane
+        self.hint.set('在相机软件保存 %s 照片，等待出现在下方。检查它是否属于刚才的 flake。\n'
+                      '确认归属只表示同一 flake，不会确认图片配准或分析质量。' % self.objective)
+        panes = ttk.Panedwindow(self.body, orient='horizontal')
+        panes.pack(fill='both', expand=True, pady=5)
+        reference = self.reference_pane = PhotoPane(panes)
+        self.preview_pane = PhotoPane(panes)
+        panes.add(reference, weight=1)
+        panes.add(self.preview_pane, weight=1)
+        target = next(c for c in self.app.project.data['candidates'] if c['id'] == self.app.active_target)
+        source = self.app.project.image(target['image_id'])
+        image = read_image(self.app.project.asset(source['file']))
+        reference.load(image, source['id'], '低倍率参考 · '+target['name'], boxes=[[*target['roi'], 'yellow']])
+        self.choices = tk.Listbox(self.body, height=3, exportselection=False)
+        self.choices.pack(fill='x')
+        self.choices.bind('<<ListboxSelect>>', lambda e: self.choose_photo())
+        self.button('不属于此 flake', self.reject)
+        if not self.demo:
+            self.button('开始／继续接收照片…', self.watch)
+        self.refresh_photos()
+
+    def refresh_photos(self):
+        rows = [r for r in self.app.project.data['images'] if
+                r.get('flake_association', {}).get('target_id') == self.app.active_target and
+                r.get('flake_association', {}).get('status') == 'pending' and
+                r['settings']['objective'] == self.objective]
+        signature = tuple(r['id'] for r in rows)
+        if signature == self.signature:
+            return
+        self.signature, self.photo_rows = signature, rows
+        self.choices.delete(0, 'end')
+        for record in rows:
+            self.choices.insert('end', record['name'])
+        if rows:
+            self.choices.selection_set(0)
+            self.choose_photo()
+        else:
+            self.selected_photo = None
+            self.preview_pane.canvas.delete('all')
+            self.preview_pane.image = None
+        self.action('是同一个 flake，确认照片归属 →', self.confirm_photo, bool(rows))
+        if not rows:
+            self.notice.set('等待 %s 新照片。请核对相机文件夹与拍摄倍率；没有照片时不会自动进入下一步。' % self.objective)
+
+    def choose_photo(self):
+        selected = self.choices.curselection()
+        if selected:
+            record = self.photo_rows[selected[0]]
+            self.selected_photo = record['id']
+            self.picture(record)
+
+    def confirm_photo(self):
+        if not self.selected_photo:
+            return
+        review_capture(self.app.project, self.selected_photo, True)
+        self.app.project.save()
+        self.app.refresh_run_lists()
+        self.go('quality')
+
+    def reject(self):
+        if not self.selected_photo or self.app.busy:
+            return
+        review_capture(self.app.project, self.selected_photo, False)
+        self.app.project.save()
+        self.app.refresh_run_lists()
+        self.signature = None
+        self.refresh_photos()
+
+    def quality(self):
+        record = self.app.project.image(self.selected_photo)
+        self.hint.set('检查是否清晰、对焦正确且覆盖目标。默认保留照片，分析结论仍待复核。\n'
+                      '需要选台阶或接受分析时，可打开并排复核；不会因为按“下一步”就接受层数或质量评分。')
+        self.preview()
+        self.picture(record)
+        if record['settings']['objective'] == '50x':
+            self.button('并排复核／选择台阶…', self.detail)
+            self.button('照片需重拍', self.retake)
+        self.action('保留照片，继续倍率清单 →', lambda: self.go('lens'))
+
+    def detail(self):
+        from .reviewui import DetailReview
+        self.app.select_id(self.selected_photo)
+        self.external(lambda: DetailReview(self.app))
+        record = self.app.project.image(self.selected_photo)
+        self.notice.set('已返回：分析质量 %s；照片归属 %s。' % (
+            record.get('detail_review', {}).get('status', '未复核'),
+            record.get('flake_association', {}).get('status', '未确认')))
+
+    def retake(self):
+        from .review import review_quality
+        review_quality(self.app.project, self.selected_photo, 'retake', '逐步采集：用户要求重拍')
+        self.app.project.save()
+        self.go('lens')
+
+    def return_low(self):
+        self.hint.set('当前 flake 的倍率照片已拍。手动切回 %s，再继续移动到相邻视野。\n'
+                      '接下来会返回低倍率照片；相邻照片应留有重叠，供图片定位使用。' % self.app.explore_lens.get())
+        self.action('我已切回 %s，继续探索 →' % self.app.explore_lens.get(), self.restore_low)
+
+    def restore_low(self):
+        app = self.app
+        target = next((c for c in app.project.data['candidates'] if c['id'] == app.active_target), None)
+        image_id = self.return_view['image_id'] if self.return_view else (target['image_id'] if target else None)
+        app.continue_exploring()
+        if image_id:
+            app.select_id(image_id)
+            if self.return_view:
+                app.show(app.image, self.return_view['scale'])
+                app.canvas.xview_moveto(self.return_view['x'])
+                app.canvas.yview_moveto(self.return_view['y'])
+        if self.demo:
+            self.go('map')
+        else:
+            self.go('explore')
+
+    def map_page(self):
+        if self.app.running and not self.app.paused:
+            self.app.pause_run()
+        self.hint.set('有重叠的低倍率照片会组成局部地图；无法连接的照片单独保留。\n'
+                      '这是图片之间的相对位置，不是载物台坐标。检查拼接是否合理，再进入结果。')
+        self.preview()
+        self.app.refresh_map_choices()
+        if self.app.component_choice.current() >= 0:
+            self.app.show_map()
+        self.action('已查看地图，进入结果 →', lambda: self.go('results'))
+
+    def results(self):
+        from .catalogue import records
+        rows = records(self.app.project)
+        self.hint.set('照片和 flake 已保存在项目。可导出独立目录，离线打开 index.html 查看原图和结果。\n'
+                      '没有接受分析的照片保持待复核；报告不会补造层数或载物台坐标。')
+        ttk.Label(self.body, text='已保存 %d 个 flake · %d 张照片' % (len(rows), len(self.app.project.data['images'])),
+                  font=('Microsoft YaHei UI', 16), anchor='center').pack(fill='both', expand=True)
+        self.button('本次暂不导出，完成', lambda: self.go('done'))
+        self.action('选择空目录，导出报告…', self.export)
+
+    def export(self):
+        from .project import Project
+        from .resultexport import export
+        folder = filedialog.askdirectory(parent=self.window, title='选择独立的空目录保存报告')
+        if not folder:
+            return
+        self.app.persist_current()
+        snapshot = Project(self.app.project.path, deepcopy(self.app.project.data))
+        self.export_pending = True
+        self.notice.set('正在导出…请等待完成；关闭引导不会取消已经开始的导出。')
+        self.app.work(lambda: export(snapshot, folder), 'guided_export')
+
+    def done(self):
+        self.hint.set(('演示练习完成。真实采集也从同一个“开始／继续流程”进入；按顺序设置、探索、原位拍高倍率和返回探索。\n'
+                       '演示不会验证真实相机比例尺或层数准确度。' if self.demo else '本轮已完成。下次从“开始／继续流程”进入；项目和已确认的照片会保留。') +
+                      ('\n报告：'+str(self.exported)+'/index.html' if self.exported else '\n本次未导出报告，项目已保留。'))
+        self.action('完成，关闭引导', self.close)
+
+    def external(self, action):
+        if self.app.busy:
+            return
+        self.window.grab_release()
+        self.window.withdraw()
+        try:
+            result = action()
+            if result is not None and hasattr(result, 'window'):
+                self.window.wait_window(result.window)
+        finally:
+            if not self.closed:
+                self.window.deiconify()
+                self.window.grab_set()
+                self.primary.focus_set()
+
+    def poll(self):
+        if self.closed:
+            return
+        if self.app.project is None or self.app.project.path != self.project_path:
+            self.close()
+            return
+        if self.app.running and not self.demo:
+            self.watch_button.pack(side='left')
+            self.watch_button.configure(text='继续接收照片' if self.app.paused else '暂停接收照片',
+                                        state='disabled' if self.app.busy else 'normal')
+        else:
+            self.watch_button.pack_forget()
+        if not self.app.busy:
+            if self.stage == 'explore':
+                self.refresh_explore()
+            elif self.stage == 'photo':
+                self.refresh_photos()
+            elif self.stage == 'map' and self.app.map_result is not None:
+                if self.signature != id(self.app.map_result):
+                    self.signature = id(self.app.map_result)
+                    self.set_picture(self.app.map_result['image'])
+        self.primary.state(['disabled'] if self.app.busy else ['!disabled']
+                           if getattr(self, 'on_action', None) and self.stage not in ('explore', 'photo') else [])
+        # Waiting steps retain their own prerequisites after a worker completes.
+        if not self.app.busy and self.stage == 'explore':
+            self.primary.configure(state='normal' if getattr(self, 'overview_id', None) else 'disabled')
+        if not self.app.busy and self.stage == 'photo':
+            self.primary.configure(state='normal' if self.selected_photo else 'disabled')
+        self.timer = self.window.after(250, self.poll)
+
+    def toggle_watch(self):
+        if self.app.busy:
+            return
+        if self.app.paused:
+            self.app.begin_capture()
+        else:
+            self.app.pause_run()
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        if self.app.running and not self.demo:
+            self.app.pause_run()
+        if self.timer:
+            self.window.after_cancel(self.timer)
+        if getattr(self, 'fit_pending', None):
+            self.window.after_cancel(self.fit_pending)
+        self.window.grab_release()
+        self.window.destroy()
+        if getattr(self.app, 'guide', None) is self:
+            self.app.guide = None

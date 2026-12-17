@@ -33,6 +33,8 @@ class Workspace(MapWorkbench):
         root.geometry('1360x900')
         root.minsize(1100, 740)
         self.advanced = tk.BooleanVar(value=False)
+        self.full_workbench = tk.BooleanVar(value=False)
+        self.guide = None
         self.setup_open = tk.BooleanVar(value=True)
         self.map_tools_open = tk.BooleanVar(value=False)
         # Existing widgets remain the source of selections and callback state.
@@ -68,6 +70,7 @@ class Workspace(MapWorkbench):
         root.bind('<Control-i>', lambda event: self.import_photos())
         root.bind('<Control-0>', lambda event: self.fit_view())
         self.update_run_state()
+        self.toggle_workbench()
 
     def _sidebar_scroll(self):
         self.sidebar_canvas = tk.Canvas(self.panel, highlightthickness=0, borderwidth=0)
@@ -104,14 +107,55 @@ class Workspace(MapWorkbench):
         header = ttk.Frame(self.root, padding=(14, 8))
         header.pack(side='top', fill='x', before=self.panel)
         ttk.Label(header, text='Flake Finder', font=('Segoe UI', 16, 'bold')).pack(side='left', padx=(0, 18))
+        self.flow_button = ttk.Button(header, text='开始／继续流程 →', style='Accent.TButton', command=self.start_flow)
+        self.flow_button.pack(side='left', padx=4)
+        self.header_tools = []
         for title, action in [('新建项目', self.new_project), ('打开项目', self.open_project),
                               ('导入照片', self.import_photos), ('保存', self.save_project)]:
-            ttk.Button(header, text=title, command=action).pack(side='left', padx=3)
-        ttk.Button(header,text='Flake 结果库',command=self.open_catalogue).pack(side='left',padx=8)
-        ttk.Checkbutton(header, text='高级工具', variable=self.advanced,
-                        command=self.toggle_advanced).pack(side='right')
+            button = ttk.Button(header, text=title, command=action)
+            button.pack(side='left', padx=3)
+            if title != '打开项目':
+                self.header_tools.append(button)
+        button = ttk.Button(header,text='Flake 结果库',command=self.open_catalogue)
+        button.pack(side='left',padx=8)
+        self.header_tools.append(button)
+        ttk.Checkbutton(header, text='完整工作台', variable=self.full_workbench,
+                        command=self.toggle_workbench).pack(side='right')
+        self.expert_toggle = ttk.Checkbutton(header, text='高级工具', variable=self.advanced,
+                                           command=self.toggle_advanced)
+        self.expert_toggle.pack(side='right')
+        self.header_tools.append(self.expert_toggle)
         self.project_caption = tk.StringVar(value='尚未打开项目')
         ttk.Label(header, textvariable=self.project_caption).pack(side='right', padx=12)
+
+    def toggle_workbench(self):
+        if self.full_workbench.get():
+            self.panel.pack(side='left', fill='y', before=self.canvas.master)
+            for widget in self.header_tools:
+                widget.pack(side='right' if widget is self.expert_toggle else 'left', padx=3)
+            for widget in self.view_buttons:
+                widget.pack(side='right', padx=2)
+        else:
+            self.panel.pack_forget()
+            for widget in self.header_tools:
+                widget.pack_forget()
+            for widget in self.view_buttons:
+                if widget.cget('text') in ('原图', '识别候选'):
+                    widget.pack_forget()
+
+    def start_flow(self):
+        if self.busy:
+            return
+        if self.guide is not None and not self.guide.closed:
+            self.guide.window.deiconify()
+            self.guide.window.lift()
+            return self.guide
+        if self.project is None:
+            self.new_project()
+        if self.project is not None:
+            from .guided import GuidedSession
+            self.guide = GuidedSession(self)
+            return self.guide
 
     def _section(self, parent, title):
         box = ttk.LabelFrame(parent, text=title, padding=8)
@@ -349,9 +393,8 @@ class Workspace(MapWorkbench):
         ttk.Label(self.welcome, text='开始一次手动探索', font=('Microsoft YaHei UI', 20, 'bold')).pack(pady=(0, 14))
         ttk.Label(self.welcome, text='移动、对焦、拍照由你完成。\n这里帮你整理照片、寻找 flake 和记录探索地图。',
                   justify='center').pack(pady=(0, 18))
-        ttk.Button(self.welcome, text='新建项目，开始采集', style='Accent.TButton', command=self.new_project).pack(fill='x', pady=4)
+        ttk.Button(self.welcome, text='开始采集，逐步设置 →', style='Accent.TButton', command=self.start_flow).pack(fill='x', pady=4)
         ttk.Button(self.welcome, text='打开已有项目', command=self.open_project).pack(fill='x', pady=4)
-        ttk.Button(self.welcome, text='先用现有照片试一试', command=self.import_photos).pack(fill='x', pady=4)
         ttk.Button(self.welcome,text='无需相机，打开合成演示…',command=self.create_demo).pack(fill='x',pady=(12,4))
         ttk.Label(view, text='滚轮缩放 · 右键或中键拖动画面 · 双击候选查看 · Ctrl+0 适应窗口',
                   padding=5).grid(row=3, column=0, columnspan=2, sticky='w')
@@ -480,7 +523,7 @@ class Workspace(MapWorkbench):
         if self.busy or not self.project:
             return
         from .catalogueui import CatalogueWindow
-        CatalogueWindow(self)
+        return CatalogueWindow(self)
 
     def open_batch(self):
         if self.busy or not self.project:
@@ -564,7 +607,7 @@ class Workspace(MapWorkbench):
         if self.project.image(self.current_id)['settings']['objective'].lower() != '50x':
             return
         from .reviewui import DetailReview
-        DetailReview(self)
+        return DetailReview(self)
 
     def fit_view(self):
         if hasattr(self, 'display_image') and self.image is not None and not self.busy:
@@ -584,6 +627,9 @@ class Workspace(MapWorkbench):
             self.image_caption.set(label + '  ·  %.0f%%' % (100 / self.display_factor[0]))
 
     def attach_project(self, project):
+        guide = getattr(self, 'guide', None)
+        if guide is not None and guide.project_path != project.path:
+            guide.close()
         super().attach_project(project)
         if getattr(self, 'ui_ready', False):
             self.planned_objectives.delete(0,'end')
@@ -632,7 +678,22 @@ class Workspace(MapWorkbench):
         self.map_status.set(descriptions.get(observation.get('status'), '新探索照片会自动定位；已有照片可点击“整理”。'))
 
     def handle_result(self, kind, result):
+        if kind == 'error':
+            guide = getattr(self, 'guide', None)
+            if guide is not None and getattr(guide, 'export_pending', False):
+                guide.export_pending = False
+                guide.notice.set('导出未完成：' + str(result) + '。可选择另一个空目录重试。')
+        if kind == 'guided_export':
+            self.status.set('报告已导出：' + str(result['directory']) + '/index.html')
+            guide = getattr(self, 'guide', None)
+            if guide is not None and not guide.closed:
+                guide.export_pending = False
+                guide.exported = result['directory']
+                guide.go('done')
+            return True
         handled = super().handle_result(kind, result)
+        if kind == 'demo_create' and handled:
+            self.start_flow()
         if getattr(self, 'ui_ready', False):
             if kind == 'map_preview':
                 self.show_coverage()

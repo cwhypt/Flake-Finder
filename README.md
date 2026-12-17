@@ -57,6 +57,8 @@ The [v10 guide](docs/manual-microscope-v10.md) adds a flake catalogue, original-
 The [v11 guide](docs/manual-microscope-v11.md) adds disposable SIFT disk caching without reducing map conflict checks, coverage-mask integrity, and visible acquisition pause reasons.
 The [v12 guide](docs/manual-microscope-v12.md) adds per-photo checkpointed batch reanalysis, failure/fallback retry, cancellation and recipe-checked resume for saved photographs.
 The [v13 guide](docs/manual-microscope-v13.md) adds a camera-free synthetic replay through the real manual pipeline and queue-safe project switching. Synthetic scales and profiles remain separate from real microscope work.
+
+The [v14 guide](docs/manual-microscope-v14.md) makes acquisition a sequence of focused steps with defaults and one highlighted primary action. The synthetic demo walks through the same selection, objective, photo review, return, map and export flow; the full workbench remains available separately.
 The [v4 acquisition guide](docs/manual-microscope-v4.md) describes the camera-folder inbox,
 automatic analysis, current-flake workflow, pause/stop controls and reviewed multi-objective photo grouping.
 The [v5 local-map guide](docs/manual-microscope-v5.md) covers incremental image-only positioning, revisit hints,
