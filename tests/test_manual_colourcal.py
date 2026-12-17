@@ -2,7 +2,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import tempfile
-import tkinter as tk
+from tkhelper import tk, require_tk
 import unittest
 
 import cv2
@@ -90,6 +90,21 @@ class ColourTests(unittest.TestCase):
         result = analyze_record(self.project, record, other[..., ::-1].copy(), self.settings)
         self.assertEqual(result['analysis_mode'], 'contrast')
         self.assertIn('restricted', record['detail_warning'])
+
+    def test_labelled_anchors_never_narrow_the_screening_layer_window(self):
+        self.fit()
+        scope = CC.scope(self.project, self.record)
+        version = CC.build_version(self.project, scope, 'two anchors')
+        self.assertNotIn('window_layers', version['profile'])
+        self.assertEqual(version['anchor_layers'], [2, 4])
+        CC.set_active(self.project, '50x', version['id'])
+        self.assertNotIn('window_layers', CC.resolve(self.project, self.record, {}))
+        base = dict(window_layers=[3, 25])
+        self.assertEqual(CC.resolve(self.project, self.record, base)['window_layers'], [3, 25])
+        # a version saved by the older code carries the span of its anchors: it is ignored too
+        version['profile']['window_layers'] = [2, 4]
+        self.assertEqual(CC.resolve(self.project, self.record, base)['window_layers'], [3, 25])
+        self.assertNotIn('window_layers', CC.resolve(self.project, self.record, {}))
 
     def test_scope_mismatch_does_not_silently_fall_back_to_a_different_camera_path(self):
         self.fit()
@@ -198,6 +213,7 @@ class ColourTests(unittest.TestCase):
         self.assertEqual(sample['scope']['recipe'], 'pipeline-halfscale-v1')
 
     def test_calibration_window_extracts_in_background_generates_and_enables_only_on_action(self):
+        require_tk(self)
         from flakeid.manual.workspace import Workspace, appearance
         from flakeid.manual.colourui import ColourCalibration
         try:

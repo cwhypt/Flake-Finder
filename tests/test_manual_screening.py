@@ -57,6 +57,41 @@ class ScreeningTests(unittest.TestCase):
         for k, v in before[3].items():
             np.testing.assert_array_equal(RH.PATH[k], v)
 
+    def test_rhombo_profile_is_scoped_and_leaves_the_constants_alone(self):
+        profile = dict(path={'10x': [[0, 0, 0], [-.2, 0, 0], [-.4, 0, 0]]}, path_layers={'10x': [0, 2, 4]},
+                       tol={'10x': .05}, window_layers=[2, 4], support_guard=True)
+        c = np.array([[-.3, 0, 0], [-.42, 0, 0]])
+        default = RH.layers_of(c)
+        self.assertEqual(RH.window(), RH.WINDOW_LAYERS)
+        with RH.profile(profile):
+            self.assertEqual(RH.window(), (2.0, 4.0))
+            self.assertEqual(RH.tol('10x'), .05)
+            thin, layers = RH.layers_of(c)
+            self.assertEqual(list(thin), [True, False])
+            self.assertAlmostEqual(layers[0], 3, places=3)
+            self.assertFalse(RH.in_window(1.5))
+            self.assertTrue(RH.in_window(3))
+            with RH.profile(None):                       # nested: back to the constants
+                self.assertEqual(RH.window(), RH.WINDOW_LAYERS)
+        thin, layers = RH.layers_of(c)
+        np.testing.assert_array_equal(thin, default[0])
+        self.assertEqual(RH.window(), RH.WINDOW_LAYERS)
+        np.testing.assert_array_equal(RH.PATH['10x'], RH.path_of('10x'))
+
+    def test_rhombo_profile_is_per_thread(self):
+        import threading
+        seen = []
+        with RH.profile(dict(window_layers=[2, 4])):
+            t = threading.Thread(target=lambda: seen.append(RH.window()))
+            t.start(); t.join()
+            self.assertEqual(RH.window(), (2.0, 4.0))
+        self.assertEqual(seen, [RH.WINDOW_LAYERS])
+
+    def test_rhombo_support_guard_keeps_interior_branch_of_a_bent_path(self):
+        bent = np.array([[0, 0, 0], [-.4, -.2, 0], [-.2, -.4, .1]], np.float32)
+        self.assertTrue(RH.within_support(bent[1], bent))
+        self.assertFalse(RH.within_support(np.array([.1, 0, 0], np.float32), bent))
+
     def test_missing_sample_info_or_pixel_size_is_reported(self):
         with self.assertRaisesRegex(screening.ScreeningUnavailable, 'pixel size'):
             screening.screen(self.photo, Settings(objective='10x'), self.info)

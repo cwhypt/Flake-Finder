@@ -21,7 +21,7 @@
 3. 保留照片或打开并排复核；默认保留不会接受分析质量或层数。
 4. 练习切回 10×，查看拼接地图，再导出到空目录，或明确跳过本次导出。
 
-演示不连接相机，比例尺不可用于真实显微镜，演示与真实照片不能混用。完整说明见 [第十四版](manual-microscope-v14.md)。
+演示不连接相机，比例尺不可用于真实显微镜，演示与真实照片不能混用。完整说明见 [当前行为参考](manual-microscope.md)。
 
 如需直接研究现有照片，可启用 **完整工作台**：
 
@@ -64,7 +64,7 @@
 
 探索时保持相机方向、曝光和白平衡稳定，连续视野保留约 25–40% 重叠可作为起始拍摄策略，能否配准仍取决于纹理与画质。独立地图之间的原点不可比较。自动接缝需人工检查，“修正拼接位置”可拖图或选择对应点纠正。
 
-**Flake 结果库 → 导出当前列表** 输出原图、轮廓、原版列名 CSV、JSON、校验清单及离线 HTML/OpenSeadragon 浏览器。选择空目录；电动台坐标列留空，地图像素位置单独记录。
+**Flake 结果库 → 导出当前列表** 输出原图、轮廓、原版列名 CSV、JSON、校验清单及离线 HTML/OpenSeadragon 浏览器。选择空目录；电动台坐标列留空，地图像素位置单独记录。需要原版 run 文件夹布局（`<run>/<chip>/index.html`、`data/`、`100x/`）时，用 **导出为原版运行文件夹…**；它默认不写 `copy_done.json`，设计器不会自动构建。
 
 重复目标只根据同一地图的框重叠提出建议，需人工确认。合并保留主 ID、原照片和历史，撤销不会覆盖后续编辑。
 
@@ -81,17 +81,4 @@
 
 ## 详细说明
 
-| 主题 | 文档 |
-| --- | --- |
-| 结果库、导出、倍率清单、重复目标 | [第十版](manual-microscope-v10.md) |
-| 颜色校准、验证、版本与漂移 | [第九版](manual-microscope-v9.md) |
-| 并排复核、人工台阶选点 | [第八版](manual-microscope-v8.md) |
-| 比例尺与 50× 适配 | [第七版](manual-microscope-v7.md) |
-| 地图、回访及对齐 | [第五版](manual-microscope-v5.md) |
-| 重开项目特征缓存与暂停原因 | [第十一版](manual-microscope-v11.md) |
-| 已有照片批量分析与断点恢复 | [第十二版](manual-microscope-v12.md) |
-| 无需相机的合成演示与项目切换 | [第十三版](manual-microscope-v13.md) |
-| 逐步窗口、默认选项与完整演示引导 | [第十四版](manual-microscope-v14.md) |
-| 文件夹监听、暂停与队列恢复 | [第四版](manual-microscope-v4.md) |
-
-[第二版](manual-microscope-v2.md)、[第三版](manual-microscope-v3.md) 和 [第六版](manual-microscope-v6.md) 保留为演进记录，日常入门以本文和第十版为准。[开发计划](manual-microscope-development-plan.md) 与 [后续交接](manual-microscope-next-steps.md) 记录技术范围和待验证事项。
+各功能的现行说明在 [当前行为参考](manual-microscope.md)；逐版变化见 [版本记录](manual-microscope-changelog.md)；待办与已知限制见 [后续开发](manual-microscope-next-steps.md)。真实照片的检查见 [照片检查与下一版建议](target-microscope-photo-review.md)。

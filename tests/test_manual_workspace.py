@@ -1,7 +1,7 @@
 """Workflow regressions for the public manual microscope entry point."""
 from pathlib import Path
 import tempfile
-import tkinter as tk
+from tkhelper import tk, require_tk
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -11,12 +11,13 @@ import numpy as np
 from flakeid.manual.config import Settings
 from flakeid.manual.images import write_image
 from flakeid.manual.project import Project
-from flakeid.manual.workspace import Workspace, appearance
 from test_manual import TEST_TMP
 
 
 class WorkspaceTests(unittest.TestCase):
     def setUp(self):
+        require_tk(self)
+        from flakeid.manual.workspace import Workspace, appearance
         try:
             self.root = tk.Tk()
         except tk.TclError:

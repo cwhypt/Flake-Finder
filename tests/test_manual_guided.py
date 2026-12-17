@@ -1,7 +1,6 @@
 """Decisions in the guided UI must invoke the real, explicit project operations."""
 from pathlib import Path
 import tempfile
-import tkinter as tk
 import unittest
 from unittest.mock import patch
 
@@ -10,15 +9,20 @@ import numpy as np
 from flakeid.manual.config import Settings
 from flakeid.manual.images import write_image
 from flakeid.manual.project import Project
-from flakeid.manual.workspace import Workspace
 from test_manual import TEST_TMP
+from tkhelper import tk, require_tk
 
 
 class GuidedTests(unittest.TestCase):
     def setUp(self):
+        require_tk(self)
+        from flakeid.manual.workspace import Workspace
+        try:
+            self.root = tk.Tk()
+        except tk.TclError:
+            self.skipTest('Tk display unavailable')
         self.temp = tempfile.TemporaryDirectory(dir=TEST_TMP)
         self.folder = Path(self.temp.name)
-        self.root = tk.Tk()
         self.root.withdraw()
         self.app = Workspace(self.root)
         project = Project.create(self.folder/'session.json')

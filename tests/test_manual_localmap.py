@@ -3,6 +3,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from tkhelper import tk, require_tk
+
 import cv2
 import numpy as np
 
@@ -48,6 +50,67 @@ class LocalMapTests(unittest.TestCase):
         self.project.save()
         restored = Project.load(self.project.path)
         self.assertEqual(state(restored), state(self.project))
+
+    def strip(self, count, stride=30, size=(40, 30)):
+        """count tiny placed photos along x (each overlapping its neighbours) and one new, unplaced photo."""
+        w, h = size
+        refs = []
+        for k in range(count):
+            image = np.full((h, w, 3), 100 + k, np.uint8)
+            record = self.add('ref%d_%d' % (k, self.runs), image)
+            refs.append(record)
+            manual_place(self.project, record['id'], refs[-2]['id'] if k else None, [stride, 0] if k else None)
+        return refs, self.add('new%d' % self.runs, np.full((h, w, 3), 7, np.uint8))
+
+    def run_locate(self, true_x, exhaustive=False, count=14):
+        import flakeid.manual.localmap as LM
+        self.runs = getattr(self, 'runs', 0) + 1
+        self.project = Project.create(self.root / ('strip%d.json' % self.runs))
+        refs, new = self.strip(count)
+        nodes = state(self.project)['nodes']
+        calls = []
+
+        def fake_pair(ref_desc, own_desc, ref_shape, own_shape, settings):
+            ref_id = ref_desc[1]
+            calls.append(ref_id)
+            dx = true_x - nodes[ref_id]['xy_px'][0]
+            if abs(dx) < 40:
+                return dict(status='matched', shift_px=[dx, 0.0], inliers=50, residual_px=.1)
+            return dict(status='rejected', reason='no overlap')
+        locator = Locator(disk_cache=False)
+        locator.descriptor = lambda project, record: (None, record['id'])
+        original = LM.match_pair
+        LM.match_pair = fake_pair
+        try:
+            report = locator.locate(self.project, new['id'], exhaustive=exhaustive)
+        finally:
+            LM.match_pair = original
+        return report, calls, refs, new
+
+    def test_staged_search_tries_recent_references_and_their_neighbours_only(self):
+        report, calls, refs, new = self.run_locate(true_x=13 * 30 + 30)
+        self.assertEqual(report['status'], 'located')
+        self.assertEqual(report['search'], 'recent+neighbours')
+        self.assertEqual(report['references_total'], 14)
+        self.assertLessEqual(report['references_checked'], Locator.search_recent + 2)
+        self.assertEqual(len(calls), len(set(calls)))
+        self.assertEqual(report['matches'][0]['reference_id'], refs[-1]['id'])
+        np.testing.assert_allclose(state(self.project)['nodes'][new['id']]['xy_px'], [13 * 30 + 30, 0])
+
+    def test_staged_search_places_like_the_exhaustive_one_and_neighbours_follow_matches(self):
+        # overlaps the older references 2-3 only: found through the fallback, neighbours of the matches added
+        report, calls, refs, new = self.run_locate(true_x=75)
+        self.assertEqual(report['search'], 'all')                  # nothing among the recent ones matched
+        self.assertEqual(report['references_checked'], 14)
+        exact, _, _, _ = self.run_locate(true_x=75, exhaustive=True)
+        self.assertEqual(exact['search'], 'all')
+        self.assertEqual(exact['node']['xy_px'], report['node']['xy_px'])
+
+    def test_unmatched_photo_checks_every_reference_and_small_maps_are_exhaustive(self):
+        report, calls, refs, new = self.run_locate(true_x=5000)
+        self.assertEqual((report['status'], report['references_checked'], report['search']), ('unconnected', 14, 'all'))
+        report, calls, refs, new = self.run_locate(true_x=100, count=Locator.search_recent)
+        self.assertEqual((report['search'], report['references_checked']), ('all', Locator.search_recent))
 
     def test_near_duplicate_is_reported_as_revisit(self):
         a = self.add('a', self.source[:500, :600])
@@ -181,7 +244,7 @@ class LocalMapTests(unittest.TestCase):
         self.assertEqual(result['markers'][0]['photos'][0]['objective'], '50x')
 
     def test_map_window_corresponding_points_and_target_navigation(self):
-        import tkinter as tk
+        require_tk(self)
         from types import SimpleNamespace
         from flakeid.manual.mapworkbench import MapWorkbench
         from flakeid.manual.alignment import Alignment

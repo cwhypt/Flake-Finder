@@ -78,42 +78,16 @@ def validate_profile(data):
 
 @contextlib.contextmanager
 def applied(profile):
-    """Override the camera-dependent constants of flakeid.rhombo for the duration, then restore them."""
+    """Use the local camera profile for the duration: flakeid.rhombo.profile() (the original module's own override, the
+    constants themselves are never touched; thread-local, so nothing leaks or races)."""
     from .. import rhombo as RH
     profile = validate_profile(profile or {})
-    saved = dict(PATH=dict(RH.PATH), PATH_LAYERS=dict(RH.PATH_LAYERS), TOL=dict(RH.TOL),
-                 WINDOW_LAYERS=RH.WINDOW_LAYERS, MIN_TARGET_UM2=RH.MIN_TARGET_UM2,
-                 MIN_UNIFORM_UM2=RH.MIN_UNIFORM_UM2, shift=RH._shift, layers_of=RH.layers_of)
-    RH._cache.clear()
+    saved_shift = RH._shift
     try:
-        for mag, pts in (profile.get("path") or {}).items():
-            RH.PATH[mag] = np.asarray(pts, float)
-            RH.PATH_LAYERS[mag] = np.asarray(profile["path_layers"][mag], float)
-        RH.TOL.update({m: float(v) for m, v in (profile.get("tol") or {}).items()})
-        if "window_layers" in profile:
-            RH.WINDOW_LAYERS = tuple(float(v) for v in profile["window_layers"])
-        if "min_target_um2" in profile:
-            RH.MIN_TARGET_UM2 = float(profile["min_target_um2"])
-        if "min_uniform_um2" in profile:
-            RH.MIN_UNIFORM_UM2 = float(profile["min_uniform_um2"])
-        if profile.get('support_guard'):
-            from .colourcal import within_support
-            def guarded_layers(c, mag='10x'):
-                thin, layers = saved['layers_of'](c, mag)
-                thin = thin & within_support(c, RH._path(mag))
-                return thin, np.where(thin, layers, np.nan)
-            RH.layers_of = guarded_layers
-        yield RH
+        with RH.profile(profile):
+            yield RH
     finally:
-        RH.PATH.clear(); RH.PATH.update(saved["PATH"])
-        RH.PATH_LAYERS.clear(); RH.PATH_LAYERS.update(saved["PATH_LAYERS"])
-        RH.TOL.clear(); RH.TOL.update(saved["TOL"])
-        RH.WINDOW_LAYERS = saved["WINDOW_LAYERS"]
-        RH.MIN_TARGET_UM2 = saved["MIN_TARGET_UM2"]
-        RH.MIN_UNIFORM_UM2 = saved["MIN_UNIFORM_UM2"]
-        RH._shift = saved["shift"]
-        RH.layers_of = saved['layers_of']
-        RH._cache.clear()
+        RH._shift = saved_shift
 
 
 LOCAL_PROFILE = Path(__file__).resolve().parents[2] / "configs" / "manual" / "rhombo_local.json"

@@ -41,28 +41,14 @@ the simulator and some examples use (`example images/`).
 
 ## Quick starts
 
-**Manual microscope (no motorised stage):** overlapping 5x/10x photographs can be stitched without stage metadata,
-with adjustable contrast-candidate detection for a new camera. Run `run_manual.bat` on the prepared Windows
-workstation, or `python -m flakeid.manual gui`. See [the manual-microscope quick start](docs/manual-microscope-quickstart.md)
-for capture guidance, objective settings and limitations. This workflow is experimental and does not infer calibrated thickness.
-Portable projects, saved substrate/exclusion/measurement regions and reviewed cross-objective associations are available
-in the [manual-microscope v2 guide](docs/manual-microscope-v2.md), including a local review project for the supplied photographs.
-The [v3 terrace guide](docs/manual-microscope-v3.md) covers uniform-colour region proposals, saved boundaries and
-optional empirical layer-reference experiments; absolute layer accuracy has not been established.
-The default window now opens the [v6 task-oriented workspace](docs/manual-microscope-v6.md), with Capture, Map and Photos pages and optional advanced tools.
-The [v7 guide](docs/manual-microscope-v7.md) adds a shared screening route, measured objective calibration, and a 50x adapter for the original high-magnification analysis; this microscope does not require a 100x objective.
-The [v8 guide](docs/manual-microscope-v8.md) adds low/high objective comparison, manual terrace seeds in the original analysis engine, and separate photo-ownership and quality review.
-The [v9 guide](docs/manual-microscope-v9.md) adds scoped empirical 10x/50x colour calibration, image-separated validation, version activation/rollback, and substrate colour drift diagnostics. Unverified reference fits remain limited to their source images.
-The [v10 guide](docs/manual-microscope-v10.md) adds a flake catalogue, original-column CSV reports, a portable OpenSeadragon viewer, per-flake objective checklists and operator-confirmed duplicate merges with history.
-The [v11 guide](docs/manual-microscope-v11.md) adds disposable SIFT disk caching without reducing map conflict checks, coverage-mask integrity, and visible acquisition pause reasons.
-The [v12 guide](docs/manual-microscope-v12.md) adds per-photo checkpointed batch reanalysis, failure/fallback retry, cancellation and recipe-checked resume for saved photographs.
-The [v13 guide](docs/manual-microscope-v13.md) adds a camera-free synthetic replay through the real manual pipeline and queue-safe project switching. Synthetic scales and profiles remain separate from real microscope work.
-
-The [v14 guide](docs/manual-microscope-v14.md) makes acquisition a sequence of focused steps with defaults and one highlighted primary action. The synthetic demo walks through the same selection, objective, photo review, return, map and export flow; the full workbench remains available separately.
-The [v4 acquisition guide](docs/manual-microscope-v4.md) describes the camera-folder inbox,
-automatic analysis, current-flake workflow, pause/stop controls and reviewed multi-objective photo grouping.
-The [v5 local-map guide](docs/manual-microscope-v5.md) covers incremental image-only positioning, revisit hints,
-manual drag / landmark corrections and target navigation between the map and Run workstation.
+**Manual microscope (no motorised stage):** overlapping 5x/10x photographs are positioned into a local map without
+stage metadata; flakes found at low magnification are photographed at the other objectives on the spot, screened with
+the original rhombohedral-graphite and high-magnification analyses (parameters localised for the new camera), and
+collected in a flake catalogue with original-schema CSV reports. Run `run_manual.bat` on the prepared Windows workstation,
+or `python -m flakeid.manual gui`. Start with the [quick start](docs/manual-microscope-quickstart.md); the
+[reference](docs/manual-microscope.md) describes every current feature, the [changelog](docs/manual-microscope-changelog.md)
+lists what each version added, and [next steps](docs/manual-microscope-next-steps.md) holds the open validation work.
+By default the window walks through acquisition one step at a time (a guided flow shared with a synthetic demo); the full workbench stays one click away. This workflow is experimental: layer numbers are not verified against independent measurements on this microscope.
 
 **Analysis on a workstation** (Python 3.9+):
 

@@ -134,6 +134,14 @@ def manual_place(project, image_id, reference_id=None, shift_px=None, correspond
 
 
 class Locator:
+    # A new photo is matched against the most recently placed `search_recent` references first (the operator moves a
+    # little between photos), then against the placed neighbours of every reference that matched (their rectangles can
+    # overlap the proposed position), until no new match appears.  Only when that finds nothing, or when the map has at
+    # most `search_recent` references, or exhaustive=True, is every reference tried (the cost of one pair is ~0.2 s, so
+    # trying all of them grows with the map).  A bridge to a far, independent component that the staged search does not
+    # reach needs locate(..., exhaustive=True) (the retry of a photo in the UI).
+    search_recent = 8
+
     def __init__(self,disk_cache=True,cache_limit=128):
         from .featurecache import FeatureCache
         if type(cache_limit) is not int or cache_limit<1:
@@ -178,7 +186,7 @@ class Locator:
                 self.cache.popitem(last=False)
         return self.cache[key]
 
-    def locate(self, project, image_id, log=lambda message: None, retry=False):
+    def locate(self, project, image_id, log=lambda message: None, retry=False, exhaustive=False):
         reconcile(project)
         record = project.image(image_id)
         data = state(project)
@@ -199,22 +207,52 @@ class Locator:
         before=dict(memory_hits=self.memory_hits,computed=self.computed_features,**self.disk_cache.stats)
         settings = Settings(**record['settings'])
         matches, rejected = [], []
-        for ref in references:
-            log('Locate against ' + ref['name'])
-            result = match_pair(self.descriptor(project, ref), own,
-                                (ref['height'], ref['width'], 3), (record['height'], record['width'], 3), settings)
-            entry = dict(reference_id=ref['id'], **result)
-            if result['status'] == 'matched':
-                entry.update(component_id=nodes[ref['id']]['component_id'],
-                             proposed_xy=(np.array(nodes[ref['id']]['xy_px']) + result['shift_px']).tolist())
-                matches.append(entry)
-            else:
-                rejected.append(entry)
+        checked = set()
+
+        def try_references(batch):
+            for ref in batch:
+                if ref['id'] in checked:
+                    continue
+                checked.add(ref['id'])
+                log('Locate against ' + ref['name'])
+                result = match_pair(self.descriptor(project, ref), own,
+                                    (ref['height'], ref['width'], 3), (record['height'], record['width'], 3), settings)
+                entry = dict(reference_id=ref['id'], **result)
+                if result['status'] == 'matched':
+                    entry.update(component_id=nodes[ref['id']]['component_id'],
+                                 proposed_xy=(np.array(nodes[ref['id']]['xy_px']) + result['shift_px']).tolist())
+                    matches.append(entry)
+                else:
+                    rejected.append(entry)
+
+        def neighbours_of(match):
+            x, y = match['proposed_xy']
+            return [r for r in references if r['id'] not in checked
+                    and nodes[r['id']]['component_id'] == match['component_id']
+                    and abs(nodes[r['id']]['xy_px'][0] - x) < max(r['width'], record['width'])
+                    and abs(nodes[r['id']]['xy_px'][1] - y) < max(r['height'], record['height'])]
+
+        if exhaustive or len(references) <= self.search_recent:
+            search = 'all'
+            try_references(references)
+        else:
+            search = 'recent+neighbours'
+            try_references(references[-self.search_recent:])
+            seen = 0
+            while seen < len(matches):                       # neighbours of every match, also of the new ones
+                found = matches[seen]
+                seen += 1
+                try_references(neighbours_of(found))
+            if not matches:
+                search = 'all'                               # nothing near: the photo may be elsewhere on the map
+                try_references(references)
         matches.sort(key=lambda v: (-v['inliers'], v['residual_px']))
         observation = dict(status='unconnected', reason='No reliable overlapping view; keep as an independent region', matches=matches, rejected=rejected)
         after=dict(memory_hits=self.memory_hits,computed=self.computed_features,**self.disk_cache.stats)
         observation['feature_cache']={key:after[key]-before[key] for key in after}
-        observation['references_checked']=len(references)
+        observation['references_checked']=len(checked)
+        observation['references_total']=len(references)
+        observation['search']=search
         if matches:
             components = {m['component_id'] for m in matches}
             spread = float(np.max(np.linalg.norm(np.array([m['proposed_xy'] for m in matches]) - matches[0]['proposed_xy'], axis=1)))

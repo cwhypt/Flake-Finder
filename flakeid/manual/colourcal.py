@@ -112,13 +112,9 @@ def add_sample(project, image_id, roi, layers, role, trusted, source):
 
 
 def within_support(c, path):
-    from ..rhombo import _project
-    c, path = np.asarray(c, np.float32), np.asarray(path, np.float32)
-    # Exclude endpoint extrapolation even if a point is within colour tolerance.
-    _, position = _project(c, path, np.arange(len(path), dtype=np.float32))
-    before = (((c-path[0]) @ (path[1]-path[0])) < -1e-7) & (position <= 1e-6)
-    after = (((c-path[-1]) @ (path[-1]-path[-2])) > 1e-7) & (position >= len(path)-1-1e-6)
-    return ~before & ~after
+    """Colours not beyond either end of the path (kept here for the callers; the logic is flakeid.rhombo's)."""
+    from ..rhombo import within_support as _within_support
+    return _within_support(c, path)
 
 
 def evaluate(vector, profile, objective):
@@ -158,7 +154,7 @@ def build_version(project, recipe_scope, name, tolerance=.06, include_unverified
         raise ValueError('Need at least two distinct positive layer anchors in this scope; unverified references are excluded by default')
     path = [[0., 0., 0.]] + [np.median([s['contrast'] for s in fit if s['layers'] == n], axis=0).tolist() for n in levels]
     objective = recipe_scope['objective']
-    profile = validate_profile(dict(name=name.strip(), oxide_shift_nm=0, window_layers=[levels[0], levels[-1]],
+    profile = validate_profile(dict(name=name.strip(), oxide_shift_nm=0,
                                     path={objective: path}, path_layers={objective: [0.]+levels},
                                     tol={objective: float(tolerance)}, support_guard=True))
     validation = [s for s in samples if s['role'] == 'validation']
@@ -173,7 +169,7 @@ def build_version(project, recipe_scope, name, tolerance=.06, include_unverified
     usable = [r['absolute_error_layers'] for r in independent if r['absolute_error_layers'] is not None]
     unverified = any(not s['trusted'] for s in fit)
     version = dict(id=uuid.uuid4().hex, name=name.strip(), created_at=time.time(), scope=deepcopy(recipe_scope),
-                   profile=profile, verified=False, fit_ids=[s['id'] for s in fit], validation_ids=[s['id'] for s in validation],
+                   profile=profile, anchor_layers=[levels[0], levels[-1]], verified=False, fit_ids=[s['id'] for s in fit], validation_ids=[s['id'] for s in validation],
                    source_samples=deepcopy(fit+validation), source_only=unverified,
                    allowed_image_sha256=sorted({s['image_sha256'] for s in fit+validation}) if unverified else [],
                    validation=evaluations, metrics=dict(independent_count=len(independent), on_path_count=len(usable),
@@ -220,7 +216,8 @@ def resolve(project, record, base):
     result = deepcopy(base)
     for key in ('path', 'path_layers', 'tol'):
         result.setdefault(key, {}).update(deepcopy(version['profile'][key]))
-    for key in ('name', 'window_layers', 'oxide_shift_nm', 'support_guard'):
+    # (the layer window of the screening is the original's 3-25, never the span of the labelled anchors)
+    for key in ('name', 'oxide_shift_nm', 'support_guard'):
         result[key] = deepcopy(version['profile'][key])
     return result
 

@@ -5,6 +5,8 @@ import os
 import tempfile
 import unittest
 
+from tkhelper import tk, require_tk
+
 import cv2
 import numpy as np
 
@@ -161,7 +163,7 @@ class AcquisitionTests(unittest.TestCase):
             import_capture(self.project, entry)
 
     def test_ui_latest_photo_candidates_and_pending_confirmation(self):
-        import tkinter as tk
+        require_tk(self)
         from flakeid.manual.workbench import Workbench
         try:
             root = tk.Tk()

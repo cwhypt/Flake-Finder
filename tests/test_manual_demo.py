@@ -1,6 +1,6 @@
 from pathlib import Path
 import tempfile
-import tkinter as tk
+from tkhelper import tk, require_tk
 import unittest
 from unittest.mock import patch
 import numpy as np
@@ -56,6 +56,7 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(path.read_text(encoding='utf8'),'keep')
 
     def test_open_demo_in_workstation_keeps_camera_watch_and_real_import_disabled(self):
+        require_tk(self)
         from flakeid.manual.workspace import Workspace
         project=create(self.folder/'demo')
         try:
@@ -84,6 +85,7 @@ class DemoTests(unittest.TestCase):
             root.destroy()
 
     def test_project_dialog_and_switch_preserve_pending_camera_queue(self):
+        require_tk(self)
         from flakeid.manual.workspace import Workspace
         from flakeid.manual.images import write_image
         project=Project.create(self.folder/'real.json')

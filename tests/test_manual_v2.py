@@ -6,6 +6,8 @@ import shutil
 import tempfile
 import unittest
 
+from tkhelper import tk, require_tk
+
 import cv2
 import numpy as np
 
@@ -224,7 +226,7 @@ class ProjectTests(unittest.TestCase):
                 self.project.add_link(self.low['id'], self.high['id'], rect)
 
     def test_desktop_manual_position_and_target_survive_reopen(self):
-        import tkinter as tk
+        require_tk(self)
         from types import SimpleNamespace
         from flakeid.manual.desktop import Desktop
         try:

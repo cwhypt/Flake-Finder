@@ -1,6 +1,6 @@
 from pathlib import Path
 import tempfile
-import tkinter as tk
+from tkhelper import tk, require_tk
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -62,6 +62,7 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(int(result['coverage'][100,350]),2)
 
     def test_coverage_toggle_preserves_navigation_and_exports_current_view(self):
+        require_tk(self)
         from flakeid.manual.workspace import Workspace
         target=self.project.add_region(self.ids[0],'candidate',[120,120,40,40])
         try:

@@ -80,10 +80,9 @@ def analyze(photo, settings, sample_info, detection, profile=None, seed_xy=None)
         # Only an explicitly supplied 50x path is eligible; never use PATH['100x'].
         with applied(profile) as RH:
             c = np.array([feat.get('con_r', 0), feat.get('con_g', 0), feat.get('con_b', 0)])
-            dist, n = RH._project(c, RH.PATH['50x'], RH.PATH_LAYERS['50x'])
+            dist, n = RH._project(c, RH.path_of('50x'), RH.layers_path('50x'))
             tolerance = (profile.get('tol') or {}).get('50x', 0.06)
-            from .colourcal import within_support
-            supported = not profile.get('support_guard') or bool(within_support(c, RH.PATH['50x']))
+            supported = not profile.get('support_guard') or bool(RH.within_support(c, RH.path_of('50x')))
             n = float(n) if float(dist) <= tolerance and supported else None
             verdict.update(layers=n, path_distance=float(dist), score=RH.score100(clean, n),
                            tier=RH.tier100(clean, n))

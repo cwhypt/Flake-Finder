@@ -1,7 +1,7 @@
 """Flake table and visual shortlist, separate from acquisition controls."""
 from copy import deepcopy
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import cv2
 from PIL import Image, ImageTk
@@ -38,6 +38,7 @@ class CatalogueWindow:
         self.sort = self.combo(bar,'排序',list(ORDERS))
         ttk.Button(bar,text='刷新',command=self.refresh).pack(side='right')
         ttk.Button(bar,text='导出当前列表…',command=self.export).pack(side='right',padx=5)
+        ttk.Button(bar,text='导出为原版运行文件夹…',command=self.export_run).pack(side='right',padx=5)
         self.search.trace_add('write',lambda *a:self.refresh())
         panes = ttk.Panedwindow(self.window,orient='horizontal')
         panes.pack(fill='both',expand=True,padx=8)
@@ -209,6 +210,26 @@ class CatalogueWindow:
         ids=[r['id'] for r in self.rows]
         self.app.work(lambda:export(snapshot,folder,ids),'catalogue_export')
         self.status.set('正在导出当前列表，完成后可打开 index.html 离线浏览。')
+        self.timer=self.window.after(150,self.wait_export)
+
+    def export_run(self):
+        """The report in the original scan program's run-folder layout (<run>/<chip>/index.html, data/, 100x/)."""
+        if self.app.busy or not self.rows:
+            return
+        chip=simpledialog.askstring('芯片名','芯片 / 样品名（运行文件夹里每个芯片一个文件夹）：',
+                                    initialvalue=self.rows[0].get('sample_group') or '',parent=self.window)
+        if not chip or not chip.strip():
+            return
+        folder=filedialog.askdirectory(parent=self.window,title='选择空的运行文件夹（如 graphite_20261216_run_1）')
+        if not folder:
+            return
+        from .project import Project
+        from .resultexport import export_run
+        self.app.persist_current()
+        snapshot=Project(self.app.project.path,deepcopy(self.app.project.data))
+        ids=[r['id'] for r in self.rows]
+        self.app.work(lambda:export_run(snapshot,folder,chip.strip(),ids),'catalogue_export')
+        self.status.set('正在按原版运行文件夹格式导出；未写 copy_done.json，设计器不会自动构建。')
         self.timer=self.window.after(150,self.wait_export)
 
     def wait_export(self):

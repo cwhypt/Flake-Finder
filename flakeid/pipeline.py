@@ -560,7 +560,7 @@ def find_flakes(image, material: str, oxide_nm: float, *,
         from . import rhombo as RH
         from .flakes import material_mask
         thin_px, n_px = RH.layers_of(cs, "10x")
-        in_win = thin_px & (n_px >= RH.WINDOW_LAYERS[0]) & (n_px <= RH.WINDOW_LAYERS[1])     # (the right colour)
+        in_win = thin_px & (n_px >= RH.window()[0]) & (n_px <= RH.window()[1])     # (the right colour)
         all_material = material_mask(cs, cm.noise, cm.chip_mask, material) | (labels > 0)
         rh_layers = {r.label: RH.region_layers(r.median, "10x") for r in regions}
         log(f"rhombohedral screening: {sum(v is not None for v in rh_layers.values())} of {len(regions)} regions thin "

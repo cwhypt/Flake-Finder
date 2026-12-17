@@ -87,7 +87,8 @@ def compatibility_tables(project, selected):
     return flakes, terraces, mapping
 
 
-def export(project, output, target_ids=None):
+def export(project, output, target_ids=None, data_subdir=''):
+    """One folder: the viewer (index.html), the photographs, and the tables (in data_subdir, '' = next to index.html)."""
     from ..pipeline import FlakeSummary, Terrace
     from ..hundred import overlay
     output = Path(output).resolve()
@@ -108,7 +109,9 @@ def export(project, output, target_ids=None):
     write_json(output/'export-state.json',dict(status='incomplete', schema_version=1))
     (output/'images').mkdir()
     (output/'flakes').mkdir()
-    (output/'original_tables').mkdir()
+    data = output/data_subdir if data_subdir else output
+    data.mkdir(exist_ok=True)
+    (data/'original_tables').mkdir()
     (output/'maps').mkdir()
     (output/'vendor').mkdir()
     vendor=Path(__file__).resolve().parents[1]/'vendor'
@@ -144,8 +147,8 @@ def export(project, output, target_ids=None):
             exported['analysis_image'] = marked.relative_to(output).as_posix()
         original = record.get('original_analysis')
         if original:
-            csv_table(output/'original_tables'/(image_id+'_flakes.csv'),original['flakes'],list(FlakeSummary.__dataclass_fields__))
-            csv_table(output/'original_tables'/(image_id+'_terraces.csv'),original['terraces'],list(Terrace.__dataclass_fields__))
+            csv_table(data/'original_tables'/(image_id+'_flakes.csv'),original['flakes'],list(FlakeSummary.__dataclass_fields__))
+            csv_table(data/'original_tables'/(image_id+'_terraces.csv'),original['terraces'],list(Terrace.__dataclass_fields__))
         image_rows.append(exported)
     image_lookup = {r['id']:r for r in image_rows}
     from .project import Project
@@ -181,26 +184,26 @@ def export(project, output, target_ids=None):
         row['context_image'] = (folder/'context.jpg').relative_to(output).as_posix()
         write_json(folder/'flake.json',dict(target=row, photos=[image_lookup[p['image_id']] for p in row['photos']]))
     flakes,terraces,mapping = compatibility_tables(project,rows)
-    csv_table(output/'flakes.csv',flakes,list(FlakeSummary.__dataclass_fields__))
-    csv_table(output/'terraces.csv',terraces,list(Terrace.__dataclass_fields__))
+    csv_table(data/'flakes.csv',flakes,list(FlakeSummary.__dataclass_fields__))
+    csv_table(data/'terraces.csv',terraces,list(Terrace.__dataclass_fields__))
     summary_fields = ['id','name','sample_group','simulation','decision','quality','layers','layer_source','layers_verified','clean_um2','score','tier','pending_count','notes']
-    csv_table(output/'manual_flakes.csv',rows,summary_fields)
+    csv_table(data/'manual_flakes.csv',rows,summary_fields)
     photo_csv = [dict(target_id=r['id'],**p) for r in rows for p in r['photos']]
-    csv_table(output/'photos.csv',photo_csv,['target_id','image_id','name','objective','ownership','quality'])
-    write_json(output/'table-mapping.json',mapping)
+    csv_table(data/'photos.csv',photo_csv,['target_id','image_id','name','objective','ownership','quality'])
+    write_json(data/'table-mapping.json',mapping)
     write_json(output/'catalogue.json',dict(schema_version=1, targets=rows,images=image_rows,
                simulation=bool(project.data.get('simulation')),simulation_warning=project.data.get('simulation_warning'),
                coordinate_system='relative image pixels only; stage coordinates unavailable',
                colour_calibration=deepcopy(project.data.get('colour_calibration',{})),
                objective_calibrations=deepcopy(project.data.get('objective_calibrations',{})),
                target_merges=deepcopy(project.data.get('target_merges',[]))))
-    write_html(output/'index.html',rows,image_lookup)
+    write_html(output/'index.html',rows,image_lookup,(data_subdir+'/') if data_subdir else '')
     write_viewer(output,image_rows,rows)
     (output/'README.txt').write_text('Open index.html offline. Original photographs are copied byte-for-byte.\n'
         'flakes.csv and terraces.csv use the original column schemas, but manual/missing measurements stay blank.\n'
         'stage_x_um/stage_y_um are blank. Map positions belong to independent image-pixel components in catalogue.json.\n'
         'manual_flakes.csv contains 50x clean area, review, notes and unverified layer references.\n'
-        'Original per-image pipeline tables, when available, are in original_tables/.\n'
+        'Original per-image pipeline tables, when available, are in %soriginal_tables/.\n' % ((data_subdir+'/') if data_subdir else '') +
         'This is a manual report bundle, not a guaranteed input bundle for the original designer/viewer.\n',encoding='utf8')
     for path in sorted(output.rglob('*')):
         if path.is_file() and path.name not in ('manifest.json','export-state.json'):
@@ -210,7 +213,41 @@ def export(project, output, target_ids=None):
     return dict(directory=str(output), targets=len(rows), images=len(image_rows))
 
 
-def write_html(path, rows, images):
+def export_run(project, run_dir, chip, target_ids=None, mark_for_designer=False):
+    """The same report in the original scan program's run-folder layout (docs/scan_guide.md): run_dir (named
+    <name>_run_<n>) / <chip> / index.html, data/ (the tables), 100x/ (the target photographs, named like the original's
+    pictures: flakeid.scope.scan.image_name) and the run's empty afm_scans / afm_pgm / flakes_updated folders.
+
+    What this layout does not give: the stage coordinates, the 10x tile mosaic and the targets' stage-based names that the
+    scan program records, so the vdW Stack Designer's build from a run may not accept it.  copy_done.json (the marker
+    that makes the designer start its build, scan.write_copy_done) is therefore only written when mark_for_designer is
+    True, after a first run has been tried in the designer by hand."""
+    from ..scope import scan
+    run_dir = Path(run_dir).resolve()
+    chip_name = scan.safe_name(chip or '')
+    if not chip_name:
+        raise ValueError('Name the chip (the run folder holds one folder per chip)')
+    if run_dir.exists() and (not run_dir.is_dir() or any(run_dir.iterdir())):
+        raise ValueError('Export directory must be empty')
+    summary = export(project, run_dir/chip_name, target_ids, data_subdir='data')
+    rows = [r for r in records(project) if target_ids is None or r['id'] in target_ids]    # (the order export() numbers them in)
+    folder = run_dir/chip_name/'100x'
+    folder.mkdir()
+    written = []
+    for number, row in enumerate(rows, 1):
+        for k, photo in enumerate([p for p in row['photos'] if p.get('objective') == '50x' and p.get('ownership') in ('overview', 'confirmed')], 1):
+            record = project.image(photo['image_id'])
+            name = scan.image_name(chip_name, '%02d_F%03d' % (number, number), '50x', k)
+            write_image(folder/name, read_image(project.asset(record['file'])))
+            written.append(name)
+    scan.make_afm_scans(run_dir)
+    if mark_for_designer:
+        scan.write_copy_done(run_dir, [chip_name], rebuild=True)
+    summary.update(run_directory=str(run_dir), chip=chip_name, pictures_100x=len(written), designer_marker=bool(mark_for_designer))
+    return summary
+
+
+def write_html(path, rows, images, data_prefix=''):
     cards = []
     esc = lambda s: html.escape(str(s if s is not None else '—'),quote=True)
     labels=dict(keep='保留',review='待复核',reject='拒绝',undecided='未决定',overview='探索图',confirmed='已确认',
@@ -241,7 +278,7 @@ header{display:flex;gap:18px;align-items:center}header img{width:130px;height:10
 .photos{display:flex;gap:14px;flex-wrap:wrap}.photos figure{width:260px;margin:12px 0}.photos img{width:260px;height:195px;object-fit:contain;background:#242027}
 .note{white-space:pre-wrap}a{color:#5631a8}figcaption{overflow-wrap:anywhere}.hint{color:#655d73}
 </style><main><h1>Flake Finder · 结果库</h1><p class="hint">所有层数均保留来源与未验证状态。照片归属、质量复核、空间配准分别记录；待确认/拒绝照片不参与本 flake 的最佳质量汇总。地图位置不是电动台坐标。</p>
-<nav><input id="search" type="search" placeholder="搜索 flake、样品或备注"><select id="decision"><option value="all">全部决定</option><option value="keep">保留</option><option value="review">待复核</option><option value="reject">拒绝</option><option value="undecided">未决定</option></select><span id="count"></span><a href="manual_flakes.csv">结果 CSV</a><a href="flakes.csv">原版字段 CSV</a></nav>'''+''.join(cards)+'''
+<nav><input id="search" type="search" placeholder="搜索 flake、样品或备注"><select id="decision"><option value="all">全部决定</option><option value="keep">保留</option><option value="review">待复核</option><option value="reject">拒绝</option><option value="undecided">未决定</option></select><span id="count"></span><a href="'''+data_prefix+'''manual_flakes.csv">结果 CSV</a><a href="'''+data_prefix+'''flakes.csv">原版字段 CSV</a></nav>'''+''.join(cards)+'''
 <script>function filter(){let q=document.getElementById('search').value.toLocaleLowerCase(),d=document.getElementById('decision').value,n=0;document.querySelectorAll('article').forEach(c=>{let visible=c.dataset.search.includes(q)&&(d==='all'||c.dataset.decision===d);c.hidden=!visible;if(visible)n++});document.getElementById('count').textContent=n+' flakes'}document.getElementById('search').addEventListener('input',filter);document.getElementById('decision').addEventListener('change',filter);filter();</script></main></html>'''
     Path(path).write_text(page,encoding='utf8')
     if any(r.get('simulation') for r in rows):

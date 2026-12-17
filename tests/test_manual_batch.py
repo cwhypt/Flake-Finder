@@ -2,7 +2,7 @@ from copy import deepcopy
 from pathlib import Path
 import tempfile
 import threading
-import tkinter as tk
+from tkhelper import tk, require_tk
 import unittest
 
 import numpy as np
@@ -97,6 +97,7 @@ class BatchTests(unittest.TestCase):
         self.assertTrue(all('analysis_summary' not in r for r in self.project.data['images']))
 
     def test_ui_progress_events_do_not_clear_worker_busy_state_and_final_project_is_attached(self):
+        require_tk(self)
         from flakeid.manual.workspace import Workspace,appearance
         from flakeid.manual.batchui import BatchWindow
         try:
@@ -134,6 +135,7 @@ class BatchTests(unittest.TestCase):
             root.destroy()
 
     def test_gui_fatal_job_reattaches_checkpoint_before_later_saves(self):
+        require_tk(self)
         from unittest.mock import patch
         from flakeid.manual.workspace import Workspace
         from flakeid.manual.batchui import BatchWindow

@@ -127,7 +127,7 @@ class MapWorkbench(Workbench):
                 raise ValueError('No images match this sample and exploration objective')
             selected = self.current_id
             def calculate():
-                reports = [self.locator.locate(project, r['id'], retry=not whole_group,
+                reports = [self.locator.locate(project, r['id'], retry=not whole_group, exhaustive=not whole_group,
                            log=lambda line: self.events.put(('log', line))) for r in records]
                 project.save()
                 return project, selected, reports[-1]

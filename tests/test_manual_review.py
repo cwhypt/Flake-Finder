@@ -1,7 +1,7 @@
 from copy import deepcopy
 from pathlib import Path
 import tempfile
-import tkinter as tk
+from tkhelper import tk, require_tk
 from types import SimpleNamespace
 import unittest
 
@@ -110,6 +110,7 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(self.record['flake_association'], before)
 
     def test_comparison_window_coordinates_exclusions_analysis_and_reviews(self):
+        require_tk(self)
         from flakeid.manual.reviewui import DetailReview
         from flakeid.manual.workspace import Workspace
         try:

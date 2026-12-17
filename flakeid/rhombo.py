@@ -23,6 +23,9 @@ numbers are estimates (no AFM on these chips yet; past the turn +-3 layers); thi
 """
 from __future__ import annotations
 
+import contextlib
+import threading
+
 import numpy as np
 
 LAYER_NM = 0.335
@@ -74,6 +77,55 @@ MAX_OXIDE_MISFIT = 0.004             # sum of the squared log errors of R/G and 
 _NA = {"10x": None, "100x": 0.9}     # (10x: the profile's NA)
 _shift = 0.0
 
+# A local profile (another camera: its own colour paths, tolerance, layer window, area thresholds; the manual
+# microscope's, flakeid.manual.screening) is applied to the current thread by profile(); without one every function
+# below uses the constants above, as before.  Keys: path / path_layers / tol (per magnification), window_layers,
+# min_target_um2, min_uniform_um2, support_guard (a colour past either end of its path is not thin graphite).
+_local = threading.local()
+
+
+def _profile():
+    return getattr(_local, "profile", None) or {}
+
+
+@contextlib.contextmanager
+def profile(p):
+    """Use the local profile p (a dict, or None for the constants above) in this thread inside the with block."""
+    old = getattr(_local, "profile", None)
+    _local.profile = dict(p) if p else None
+    try:
+        yield
+    finally:
+        _local.profile = old
+
+
+def path_of(mag):
+    ov = (_profile().get("path") or {}).get(mag)
+    return PATH[mag] if ov is None else np.asarray(ov, float)
+
+
+def layers_path(mag):
+    ov = (_profile().get("path_layers") or {}).get(mag)
+    return PATH_LAYERS[mag] if ov is None else np.asarray(ov, float)
+
+
+def tol(mag):
+    ov = (_profile().get("tol") or {}).get(mag)
+    return TOL[mag] if ov is None else float(ov)
+
+
+def window():
+    ov = _profile().get("window_layers")
+    return WINDOW_LAYERS if ov is None else (float(ov[0]), float(ov[1]))
+
+
+def min_target_um2():
+    return float(_profile().get("min_target_um2", MIN_TARGET_UM2))
+
+
+def min_uniform_um2():
+    return float(_profile().get("min_uniform_um2", MIN_UNIFORM_UM2))
+
 
 def use_oxide_shift(nm):
     """The oxide offset (nm, thin-film model) the colour paths are moved for, in this process (0: the calibration wafers)."""
@@ -96,17 +148,19 @@ _cache = {}
 
 def _path(mag):
     """The colour path of mag for the current oxide offset (the measured one moved by the model's change)."""
+    base = path_of(mag)
     sh = round(_shift * 2.0) / 2.0
-    if abs(sh) < 0.25:
-        return PATH[mag]
+    if abs(sh) < 0.25 or mag not in _NA:                  # (a magnification the model has no optics for: not moved)
+        return base
     key = (mag, sh)
-    if key not in _cache:
+    if key not in _cache:                                 # (the model's change of the colours per layer, not the path)
         L = np.arange(0.0, 30.01, 0.5)
         a = _model(CAL_MODEL_OXIDE_NM, _NA[mag]).contrast(L * LAYER_NM)
         b = _model(CAL_MODEL_OXIDE_NM + sh, _NA[mag]).contrast(L * LAYER_NM)
-        d = np.array([np.interp(PATH_LAYERS[mag], L, (b - a)[:, k]) for k in range(3)]).T
-        _cache[key] = PATH[mag] + d
-    return _cache[key]
+        _cache[key] = (L, b - a)
+    L, delta = _cache[key]
+    d = np.array([np.interp(layers_path(mag), L, delta[:, k]) for k in range(3)]).T
+    return base + d
 
 
 def _substrate_rgb(ox):
@@ -172,11 +226,23 @@ def _project(c, path, layers):
     return best, n
 
 
+def within_support(c, path):
+    """Colours c (..., 3) that are not beyond either end of path (an endpoint is not extrapolated)."""
+    c, path = np.asarray(c, np.float32), np.asarray(path, np.float32)
+    _, position = _project(c, path, np.arange(len(path), dtype=np.float32))
+    before = (((c - path[0]) @ (path[1] - path[0])) < -1e-7) & (position <= 1e-6)
+    after = (((c - path[-1]) @ (path[-1] - path[-2])) > 1e-7) & (position >= len(path) - 1 - 1e-6)
+    return ~before & ~after
+
+
 def layers_of(c, mag="10x"):
     """(thin, layers) of contrast vectors c (..., 3): thin = on the thin-graphite path; layers (float, estimate) where
     thin, nan elsewhere."""
-    dist, n = _project(c, _path(mag), PATH_LAYERS[mag])
-    thin = dist <= TOL[mag]
+    path = _path(mag)
+    dist, n = _project(c, path, layers_path(mag))
+    thin = dist <= tol(mag)
+    if _profile().get("support_guard"):
+        thin = thin & within_support(c, path)
     return thin, np.where(thin, n, np.nan)
 
 
@@ -193,7 +259,8 @@ def region_layers(c, mag="10x"):
 
 
 def in_window(n):
-    return n is not None and n == n and WINDOW_LAYERS[0] <= n <= WINDOW_LAYERS[1]
+    lo, hi = window()
+    return n is not None and n == n and lo <= n <= hi
 
 
 def core_area_um2(mask, px_um, edge_um=EDGE_UM):
@@ -263,7 +330,7 @@ def tier100(clean_um2, n_layers):
     review a smaller one of at least 150 um2, reject the rest (thick, bulk, out of the window, small)."""
     if not in_window(n_layers):
         return "reject"
-    if clean_um2 >= MIN_UNIFORM_UM2:
+    if clean_um2 >= min_uniform_um2():
         return "keep"
     return "review" if clean_um2 >= 150.0 else "reject"
 
@@ -272,11 +339,13 @@ def describe(n_layers):
     return "" if n_layers is None or n_layers != n_layers else f"~{n_layers * LAYER_NM:.1f} nm"
 
 
-def select(ter_csv, exclude=(), min_core_um2=MIN_TARGET_UM2, log=print):
+def select(ter_csv, exclude=(), min_core_um2=None, log=print):
     """100x target rows (flake-table style dicts, best first) from a live terrace table: per flake its best terrace
     (score10), if its clean core of the right colour (its own or its flake's, score10) is at least min_core_um2 and it is
     3-25 layers; clean_area_um2 = that core (the 100x order: largest first)."""
     import csv
+    if min_core_um2 is None:
+        min_core_um2 = min_target_um2()
 
     def f(v, d=float("nan")):
         try:
@@ -312,6 +381,6 @@ def select(ter_csv, exclude=(), min_core_um2=MIN_TARGET_UM2, log=print):
                          target_x_px=t["target_x_px"], target_y_px=t["target_y_px"],
                          stage_x_um=t.get("stage_x_um"), stage_y_um=t.get("stage_y_um"), quality=t.get("quality", "")))
     log(f"rhombohedral screening: {len(rows)} flakes with a clean core of >= {min_core_um2:g} um2 at "
-        f"{WINDOW_LAYERS[0]:g}-{WINDOW_LAYERS[1]:g} layers ({n_big} such terraces of {n_thin} in the window; the layer "
+        f"{window()[0]:g}-{window()[1]:g} layers ({n_big} such terraces of {n_thin} in the window; the layer "
         f"numbers are estimates from the colour)")
     return rows

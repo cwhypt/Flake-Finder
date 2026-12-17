@@ -3,7 +3,7 @@ import csv
 import json
 from pathlib import Path
 import tempfile
-import tkinter as tk
+from tkhelper import tk, require_tk
 import unittest
 
 import numpy as np
@@ -105,6 +105,31 @@ class CatalogueTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'project/assets'):
             export(self.project,self.project.path.parent)
 
+    def test_run_folder_layout_follows_the_original_and_never_marks_the_designer_unasked(self):
+        from flakeid.manual.resultexport import export_run
+        self.detail['flake_association']['status']='confirmed'
+        run=self.folder/'graphite_run_1'
+        result=export_run(self.project,run,'chip A',[self.target['id']])
+        chip=run/'chip_A'
+        self.assertTrue((chip/'index.html').is_file())
+        for name in ('flakes.csv','terraces.csv','manual_flakes.csv','photos.csv','table-mapping.json'):
+            self.assertTrue((chip/'data'/name).is_file(),name)
+            self.assertFalse((chip/name).exists(),name)
+        self.assertIn('data/manual_flakes.csv',(chip/'index.html').read_text(encoding='utf8'))
+        for name in ('afm_scans','afm_pgm','flakes_updated'):
+            self.assertTrue((run/name).is_dir())
+        self.assertFalse((run/'copy_done.json').exists())
+        pictures=sorted(p.name for p in (chip/'100x').iterdir())
+        self.assertEqual(pictures,['chip_A_F001_50x_001.tif'])
+        self.assertEqual((result['chip'],result['pictures_100x'],result['designer_marker']),('chip_A',1,False))
+        manifest=json.loads((chip/'manifest.json').read_text(encoding='utf8'))
+        self.assertTrue(all(checksum(chip/r['path'])==r['sha256'] for r in manifest['files']))
+        with self.assertRaisesRegex(ValueError,'empty'):
+            export_run(self.project,run,'chip A')
+        marked=self.folder/'marked_run_1'
+        export_run(self.project,marked,'chip A',[self.target['id']],mark_for_designer=True)
+        self.assertTrue(json.loads((marked/'copy_done.json').read_text())['updated']==['chip_A'])
+
     def test_map_overlap_is_suggestion_only_and_merge_keeps_all_sources_and_aliases(self):
         manual_place(self.project,self.a['id'])
         manual_place(self.project,self.b['id'],self.a['id'],[50,0])
@@ -157,6 +182,7 @@ class CatalogueTests(unittest.TestCase):
         self.assertEqual(result['markers'][0]['reference_image_id'],self.b['id'])
 
     def test_merge_window_does_not_merge_until_clicked_and_undo_restores_targets(self):
+        require_tk(self)
         from flakeid.manual.workspace import Workspace,appearance
         from flakeid.manual.mergeui import DuplicateWindow
         manual_place(self.project,self.a['id'])
@@ -253,6 +279,7 @@ class CatalogueTests(unittest.TestCase):
         self.assertEqual(position['spatial_link_id'],link['id'])
 
     def test_catalogue_window_preserves_target_identity_and_review_navigation(self):
+        require_tk(self)
         from flakeid.manual.workspace import Workspace,appearance
         from flakeid.manual.catalogueui import CatalogueWindow
         from unittest.mock import patch

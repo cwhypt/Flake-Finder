@@ -3,6 +3,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from tkhelper import tk, require_tk
+
 import numpy as np
 
 from flakeid.manual.config import Settings
@@ -77,7 +79,7 @@ class TerraceTests(unittest.TestCase):
             self.assertEqual(labels.shape, (160, 220))
 
     def test_desktop_saves_and_restores_target_analysis(self):
-        import tkinter as tk
+        require_tk(self)
         from flakeid.manual.desktop import Desktop
         from flakeid.manual.project import Project
         image, settings, detection = self.sample()
