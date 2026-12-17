@@ -8,6 +8,7 @@
 - Demo and real acquisition must share the same workflow. Demo should highlight the current action and teach the whole path; synthetic photos/calibrations must remain clearly isolated from real acquisition.
 - Selecting a default is not consent to a scientific conclusion: photo ownership, spatial registration, analysis quality, and physical validation remain separate, explicit actions. Browsing must not silently change the acquisition target.
 - Preserve the user's manual workflow: explore at 5x/10x, photograph a useful flake under all required objectives at the same position, then return to exploration. Maximum objective is 50x; never relabel it 100x. Locate through image overlap, not invented stage coordinates.
+- The primary acquisition source is the Moticam A5 live video feed with in-app snapshots. Photo import and external camera folder watching are secondary entries. XYZ movement, focus and objective changes stay manual; reuse the existing capture/import/analysis interfaces.
 - Validate a full user journey, including waiting, cancelling, retrying, and returning to the low-magnification view. Keep Python 3.8-compatible syntax in manual modules. Preserve user photos, archives, `.env`, and project data; do not commit secrets or generated results.
 
 Entry points: `flakeid/manual/workspace.py`, `flakeid/manual/guided.py`; quickstart: `docs/manual-microscope-quickstart.md`.

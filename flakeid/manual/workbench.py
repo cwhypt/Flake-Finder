@@ -60,6 +60,8 @@ class Workbench(Desktop):
         super().__init__(root)
         root.title('Flake Finder - Manual scan workstation')
         self.inbox = None
+        self.acquisition_source = 'live'
+        self.camera_window = None
         self.running = False
         self.paused = False
         self.pause_reason = None
@@ -96,7 +98,7 @@ class Workbench(Desktop):
         self.explore_lens.set('10x')
         self.explore_lens.pack(side='left')
         ttk.Label(row, text='  Capturing:').pack(side='left')
-        self.capture_lens = ttk.Combobox(row, values=['5x', '10x', '20x', '50x', '100x'], width=8)
+        self.capture_lens = ttk.Combobox(row, values=['5x', '10x', '20x', '50x'], width=8, state='readonly')
         self.capture_lens.set('10x')
         self.capture_lens.pack(side='left')
         self.capture_lens.bind('<<ComboboxSelected>>', lambda event: self.update_run_state())
@@ -171,6 +173,7 @@ class Workbench(Desktop):
             return
         folder = filedialog.askdirectory(title='Camera software output folder (original photos)')
         if folder:
+            self.acquisition_source = 'folder'
             self.folder.set(folder)
             self.inbox = None
 
@@ -210,12 +213,14 @@ class Workbench(Desktop):
                     self.inbox.restore(saved.get('queue', []))
             self.running, self.paused = True, False
             self.pause_reason = None
-            self.project.data['capture_run'] = dict(folder=str(folder), exploration_objective=context['exploration_objective'], queue=self.queue_state())
+            self.project.data['capture_run'] = dict(folder=str(folder), source=self.acquisition_source,
+                                                  exploration_objective=context['exploration_objective'], queue=self.queue_state())
             self.project.data.setdefault('capture_profiles', {})[context['objective']] = context['settings']
             self.project.save()
             self.tabs.select(self.run_tab)
             self.log_run('Started: ' + str(folder) + '; select the actual objective before saving each photo.')
             self.update_run_state()
+            return True
         except (ValueError, OSError) as exc:
             messagebox.showerror('Start run', str(exc))
 
@@ -299,6 +304,7 @@ class Workbench(Desktop):
             self.folder.set(run.get('folder', self.folder.get()))
             self.explore_lens.set(run.get('exploration_objective', '10x'))
             if not self.internal_attach:
+                self.acquisition_source = run.get('source', 'folder' if run.get('folder') else 'live')
                 self.capture_lens.set(run.get('capture_objective', self.explore_lens.get()))
             self.refresh_run_lists()
 
@@ -575,6 +581,9 @@ class Workbench(Desktop):
             self.refresh_run_lists()
             self.checkpoint_queue()
             warning = self.project.image(imported['image_id']).get('screening_warning')
+            analysis_error = self.project.image(imported['image_id']).get('capture_analysis_error')
+            if analysis_error:
+                self.log_run('照片已保留，分析未完成：' + analysis_error + '。请检查照明/对焦后重拍，或手动重新分析。')
             if warning:
                 self.log_run('Ranking unavailable, showing contrast blobs: ' + warning)
             self.log_run('Received ' + Path(entry['path']).name + ': %d candidates; %s' %
@@ -590,6 +599,8 @@ class Workbench(Desktop):
 
     def close(self):
         if not self.busy:
+            if self.camera_window is not None:
+                self.camera_window.close()
             self.running = False
             self.checkpoint_queue()
         super().close()

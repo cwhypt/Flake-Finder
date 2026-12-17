@@ -210,7 +210,7 @@ class Workspace(MapWorkbench):
         self.planned_objectives.insert(0,'10x,50x')
         self.planned_objectives.pack(side='left',padx=5)
         ttk.Button(row,text='保存',command=self.save_objective_plan).pack(side='right')
-        ttk.Button(self.setup_box, text='选择相机存图文件夹…', command=self.choose_folder).pack(fill='x', pady=3)
+        ttk.Button(self.setup_box, text='备用：监听相机存图文件夹…', command=self.begin_folder_capture).pack(fill='x', pady=3)
         ttk.Label(self.setup_box, textvariable=self.folder, wraplength=345).pack(fill='x')
         ttk.Checkbutton(self.setup_box, text='启动时也导入文件夹中已有照片',
                         variable=self.include_old).pack(anchor='w')
@@ -463,6 +463,53 @@ class Workspace(MapWorkbench):
         self.update_run_state()
 
     def begin_capture(self):
+        """Primary acquisition entry: open a focused live view using the existing inbox pipeline."""
+        if self.busy:
+            return
+        if self.project is None:
+            self.new_project()
+        if self.project is None:
+            return
+        if not self.group.get().strip():
+            if not self.setup_open.get():
+                self.toggle_setup()
+            self.next_step.set('请先填写样品名称，用来区分不同芯片。')
+            return
+        if self.project.data.get('simulation'):
+            from tkinter import messagebox
+            messagebox.showinfo('合成演示', '演示使用预生成照片，不连接真实相机。请在引导中练习拍照后的复核流程。')
+            return
+        if self.camera_window is not None and not self.camera_window.closed:
+            self.camera_window.window.lift()
+            return self.camera_window
+        from tkinter import messagebox
+        from .acquisition import FolderInbox
+        from .cameraui import CameraWindow
+        try:
+            self.context()  # Validate sample and target before opening the driver.
+            folder = (self.project.path.parent / (self.project.path.stem + '_captures')).resolve()
+            if self.inbox is not None and self.inbox.folder != folder and self.inbox.entries:
+                raise ValueError('原照片来源还有待处理队列，请先恢复该来源完成处理，再切换实时相机。')
+            if self.inbox is None or self.inbox.folder != folder:
+                folder.mkdir(parents=True, exist_ok=True)
+                self.inbox = FolderInbox(folder, include_existing=False)
+                saved = self.project.data.get('capture_run', {})
+                if saved.get('folder') == str(folder):
+                    self.inbox.restore(saved.get('queue', []))
+            self.folder.set(str(folder))
+            self.acquisition_source = 'live'
+            if not self.start_run():
+                return
+            if self.inbox.entries:
+                self.status.set('正在恢复已保存照片的处理队列，请完成后再打开实时相机。')
+                return
+            self.camera_window = CameraWindow(self)
+            return self.camera_window
+        except (ValueError, OSError) as exc:
+            messagebox.showerror('实时相机', str(exc))
+
+    def begin_folder_capture(self):
+        """Secondary entry for cameras controlled by external software."""
         if self.busy:
             return
         if self.project and self.project.data.get('simulation'):
@@ -478,6 +525,14 @@ class Workspace(MapWorkbench):
                 self.toggle_setup()
             self.next_step.set('请先填写样品名称，用来区分不同芯片。')
             return
+        if self.acquisition_source != 'folder':
+            if self.inbox is not None and self.inbox.entries:
+                from tkinter import messagebox
+                messagebox.showinfo('备用来源', '请先处理完已拍照片，再切换文件夹来源。')
+                return
+            self.stop_run()
+            self.folder.set('')
+            self.inbox = None
         if not self.folder.get().strip():
             self.choose_folder()
         if not self.folder.get().strip():
@@ -723,7 +778,7 @@ class Workspace(MapWorkbench):
         elif self.busy:
             phase, hint = '正在处理照片…', '处理完成后即可继续选择候选和检查照片。'
         elif self.running and self.paused:
-            phase, hint = '采集已暂停', '点击“继续采集”恢复接收相机文件夹中的照片。'
+            phase, hint = '采集已暂停', '点击“实时取景／拍照”重新打开相机；备用文件夹来源可在采集设置中恢复。'
             if self.pause_reason:
                 hint = '暂停原因：' + self.pause_reason + '\n修正后点击“继续采集”。'
         elif target:
@@ -731,7 +786,7 @@ class Workspace(MapWorkbench):
         elif self.running:
             phase, hint = '正在探索 · ' + self.capture_lens.get(), '手动移动、对焦并保存照片。新照片会自动识别；选中候选后点击“保留”。'
         else:
-            phase, hint = '准备探索', '选择相机存图文件夹并开始采集，或从“照片”导入已有图片后点击“识别候选”。'
+            phase, hint = '准备探索', '打开实时相机，手动移动、对焦并拍照。已有照片与外部相机文件夹保留为备用入口。'
         self.phase.set(phase)
         if self.project and self.project.data.get('simulation'):
             hint='合成演示，比例尺不可用于真实显微镜。\n已有 DEMO Flake 1 与待确认的 50× 照片：在下方选择照片，进入并排复核。也可直接查看地图和结果库。'
@@ -739,11 +794,11 @@ class Workspace(MapWorkbench):
         self.flake_label.set('当前：' + (target['name'] if target else '尚未选定 flake'))
         self.project_caption.set(('合成演示 · ' if self.project and self.project.data.get('simulation') else '')+
                                  (self.project.path.stem + ' · 自动保存' if self.project else '尚未打开项目'))
-        self.begin_button.configure(text='继续采集' if self.running and self.paused else ('采集中' if self.running else '开始采集'))
+        self.begin_button.configure(text='实时取景／拍照…')
         if self.project and self.project.data.get('simulation'):
             self.begin_button.configure(text='演示操作提示')
         enabled = lambda widget, value: widget.configure(state='normal' if value else 'disabled')
-        enabled(self.begin_button, not self.busy and (not self.running or self.paused))
+        enabled(self.begin_button, not self.busy)
         enabled(self.pause_button, self.running and not self.paused)
         enabled(self.stop_button, self.running)
         enabled(self.keep_button, not self.busy and self.project is not None and bool(self.proposals.selection()))
@@ -764,7 +819,7 @@ class Workspace(MapWorkbench):
         mode = summary.get('mode', 'contrast')
         self.proposals.configure(displaycolumns=('area', 'contrast', 'layers', 'core') if mode == 'rhombo' and not self.blobs_only.get()
                                  else ('area', 'contrast'))
-        warning = record.get('batch_analysis_error') or record.get('detail_warning') or record.get('screening_warning')
+        warning = record.get('capture_analysis_error') or record.get('batch_analysis_error') or record.get('detail_warning') or record.get('screening_warning')
         self.analysis_label.set('识别模式：' + {'rhombo': 'rhombo 排序', 'detail50': '50× 详细分析', 'contrast': '普通对比度候选'}.get(mode, mode)
                                 + ('\n回退原因：' + warning if warning else ''))
         diagnostics = record.get('colour_diagnostics')

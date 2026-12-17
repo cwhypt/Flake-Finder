@@ -136,9 +136,17 @@ def import_capture(project, entry, locator=None):
         record['flake_association'] = dict(target_id=canonical(snapshot,context['target_id']), status='pending',
                                           source='operator_capture_context', spatial_registration=False)
     from .analysis import analyze_record
-    detection = analyze_record(snapshot, record, photo, settings)
+    try:
+        detection = analyze_record(snapshot, record, photo, settings)
+    except Exception as exc:
+        # A valid photograph belongs in the project even when it cannot be analysed
+        # (e.g. the live camera sees darkness). Retrying the same pixels cannot fix focus/light.
+        # Keep ownership pending and let the operator inspect, retake or reanalyse it.
+        record['capture_analysis_error'] = '%s: %s' % (type(exc).__name__, exc)
+        detection = dict(overlay=photo, candidates=[], analysis_mode='unavailable',
+                         warnings=[record['capture_analysis_error']])
     map_observation = None
-    if context['mode'] == 'explore':
+    if context['mode'] == 'explore' and not record.get('capture_analysis_error'):
         from .localmap import Locator
         old_map = deepcopy(snapshot.data.get('local_map'))
         try:

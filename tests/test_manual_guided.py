@@ -223,9 +223,9 @@ class GuidedTests(unittest.TestCase):
         guide = self.app.start_flow()
         guide.act()
         self.assertEqual(guide.stage, 'connect')
-        self.assertEqual(guide.source.get(), 'camera')
+        self.assertEqual(guide.source.get(), 'live')
         self.assertEqual(self.app.project.data['objective_plan'], ['10x', '20x', '50x'])
-        with patch('flakeid.manual.workbench.filedialog.askdirectory', return_value=''):
+        with patch.object(self.app, 'begin_capture', return_value=None):
             guide.act()
         self.assertEqual(guide.stage, 'connect')
         self.assertFalse(self.app.running)

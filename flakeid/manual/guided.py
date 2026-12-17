@@ -136,7 +136,7 @@ class GuidedSession:
 
     def setup(self):
         app = self.app
-        self.hint.set('默认使用 graphite / 285 nm、10× 探索和原位 50×。先确认样品，再选择相机存图文件夹。\n'
+        self.hint.set('默认使用 graphite / 285 nm、10× 探索和原位 50×。先确认样品，再打开实时相机。\n'
                       '像素尺寸和颜色校准可稍后在完整工作台设置；缺少标定时不会给出可靠层数。')
         self.sample = tk.StringVar(value=app.group.get().strip() or '样品 1')
         self.material = tk.StringVar(value=app.sample_material.get() or 'graphite')
@@ -179,22 +179,28 @@ class GuidedSession:
         self.go('connect')
 
     def connect(self):
-        self.hint.set('接收相机照片前，请手动切到 %s 并对焦。默认从存图文件夹接收新照片，相机由原拍照软件控制。\n'
-                      '没有相机时，也可以选择导入已有的 5×／10× 照片。' % self.app.explore_lens.get())
-        self.source = tk.StringVar(value='camera')
-        ttk.Radiobutton(self.body, text='接收相机存图文件夹（默认）', variable=self.source,
+        self.hint.set('请手动切到 %s；打开实时画面后，手动移动 XY、调 Z 对焦并点击拍照。\n'
+                      '关闭 Motic 等占用相机的程序。已有照片和外部相机存图文件夹作为备用来源。' % self.app.explore_lens.get())
+        self.source = tk.StringVar(value='live')
+        ttk.Radiobutton(self.body, text='实时相机预览与拍照（默认 · Moticam A5）', variable=self.source,
+                        value='live').pack(anchor='w', pady=15)
+        ttk.Radiobutton(self.body, text='备用：接收外部相机存图文件夹', variable=self.source,
                         value='camera').pack(anchor='w', pady=15)
-        ttk.Radiobutton(self.body, text='导入已有照片', variable=self.source,
+        ttk.Radiobutton(self.body, text='备用：导入已有照片', variable=self.source,
                         value='files').pack(anchor='w', pady=15)
         self.action('选择来源并继续 →', self.connect_source)
 
     def connect_source(self):
-        if self.source.get() == 'files':
+        if self.source.get() == 'live':
+            result = self.external(self.app.begin_capture)
+            if result is not None and result.captured:
+                self.go('explore')
+        elif self.source.get() == 'files':
             self.external(self.app.import_photos)
             if self.app.busy or self.app.project.data['images']:
                 self.go('explore')
         else:
-            self.external(self.app.begin_capture)
+            self.external(self.app.begin_folder_capture)
             if self.app.running and not self.app.paused:
                 self.go('explore')
 
@@ -209,15 +215,18 @@ class GuidedSession:
         self.choices.pack(fill='x', pady=5)
         self.choices.bind('<<ListboxSelect>>', lambda e: self.choose_candidate())
         if not self.demo:
-            self.button('导入已有照片…', lambda: self.external(self.app.import_photos))
-            self.button('开始／继续接收相机照片…', self.watch)
+            self.button('备用：导入已有照片…', lambda: self.external(self.app.import_photos))
+            self.button('实时取景／拍摄下一视野…' if self.can_live() else '继续接收文件夹照片…', self.watch)
             self.button('结束本轮 →', lambda: self.go('map'))
         self.refresh_explore()
 
     def watch(self):
-        self.external(self.app.begin_capture)
+        self.external(self.app.begin_capture if self.can_live() else self.app.begin_folder_capture)
         if self.app.running and not self.app.paused:
-            self.notice.set('正在接收：手动移动、对焦，在相机软件中保存照片；新候选会显示在这里。')
+            self.notice.set('照片保存后将自动识别；请等待处理完成，再检查候选或确认高倍率照片归属。')
+
+    def can_live(self):
+        return not self.demo and self.app.acquisition_source == 'live'
 
     def refresh_explore(self):
         app = self.app
@@ -253,11 +262,16 @@ class GuidedSession:
             self.choose_candidate()
             self.action('保留选中 flake，原位拍高倍率 →', self.keep)
         else:
-            self.action('识别这张照片中的候选 →', self.analyze, bool(record))
+            retake = bool(record and record.get('capture_analysis_error') and self.can_live())
+            self.action('检查照明／对焦，重新取景拍照 →' if retake else
+                        '识别这张照片中的候选 →' if record else '打开实时相机，拍摄探索照片 →',
+                        self.analyze if record and not retake else self.watch, bool(record) or self.can_live())
             if not record:
-                self.notice.set('还没有低倍率照片。请先开始接收相机照片，或导入已有照片。')
+                self.notice.set('还没有低倍率照片。请打开实时相机，手动移动、对焦后拍照；已有照片可从备用入口导入。')
             else:
-                self.notice.set('没有可用候选：可重新识别或换视野；识别参数可在完整工作台调整。')
+                self.notice.set('照片已保存，分析未完成：'+record['capture_analysis_error']+'。请检查照明和对焦后重拍。'
+                                if record.get('capture_analysis_error') else
+                                '没有可用候选：可重新识别或换视野；识别参数可在完整工作台调整。')
 
     def select_overview(self):
         if self.app.busy or self.photo_choice.current() < 0:
@@ -319,8 +333,9 @@ class GuidedSession:
 
     def photo(self):
         from .reviewui import PhotoPane
-        self.hint.set('在相机软件保存 %s 照片，等待出现在下方。检查它是否属于刚才的 flake。\n'
-                      '确认归属只表示同一 flake，不会确认图片配准或分析质量。' % self.objective)
+        self.hint.set(('打开实时相机，手动对焦并拍摄 %s 照片。' if self.can_live() else '在相机软件保存 %s 照片，等待出现在下方。') % self.objective +
+                      '检查它是否属于刚才的 flake。\n'
+                      '确认归属只表示同一 flake，不会确认图片配准或分析质量。')
         panes = ttk.Panedwindow(self.body, orient='horizontal')
         panes.pack(fill='both', expand=True, pady=5)
         reference = self.reference_pane = PhotoPane(panes)
@@ -336,7 +351,7 @@ class GuidedSession:
         self.choices.bind('<<ListboxSelect>>', lambda e: self.choose_photo())
         self.button('不属于此 flake', self.reject)
         if not self.demo:
-            self.button('开始／继续接收照片…', self.watch)
+            self.button('实时取景／重拍…' if self.can_live() else '继续接收照片…', self.watch)
         self.refresh_photos()
 
     def refresh_photos(self):
@@ -358,9 +373,12 @@ class GuidedSession:
             self.selected_photo = None
             self.preview_pane.canvas.delete('all')
             self.preview_pane.image = None
-        self.action('是同一个 flake，确认照片归属 →', self.confirm_photo, bool(rows))
+        if not rows and self.can_live():
+            self.action('打开实时相机，拍摄 %s →' % self.objective, self.watch)
+        else:
+            self.action('是同一个 flake，确认照片归属 →', self.confirm_photo, bool(rows))
         if not rows:
-            self.notice.set('等待 %s 新照片。请核对相机文件夹与拍摄倍率；没有照片时不会自动进入下一步。' % self.objective)
+            self.notice.set('等待 %s 新照片。请手动确认实际物镜、对焦后拍照；没有照片时不会自动进入下一步。' % self.objective)
 
     def choose_photo(self):
         selected = self.choices.curselection()
@@ -482,7 +500,9 @@ class GuidedSession:
         try:
             result = action()
             if result is not None and hasattr(result, 'window'):
-                self.window.wait_window(result.window)
+                if not getattr(result, 'closed', False):
+                    self.window.wait_window(result.window)
+            return result
         finally:
             if not self.closed:
                 self.window.deiconify()
@@ -497,7 +517,7 @@ class GuidedSession:
             return
         if self.app.running and not self.demo:
             self.watch_button.pack(side='left')
-            self.watch_button.configure(text='继续接收照片' if self.app.paused else '暂停接收照片',
+            self.watch_button.configure(text='继续采集' if self.app.paused else '暂停采集',
                                         state='disabled' if self.app.busy else 'normal')
         else:
             self.watch_button.pack_forget()
@@ -514,16 +534,16 @@ class GuidedSession:
                            if getattr(self, 'on_action', None) and self.stage not in ('explore', 'photo') else [])
         # Waiting steps retain their own prerequisites after a worker completes.
         if not self.app.busy and self.stage == 'explore':
-            self.primary.configure(state='normal' if getattr(self, 'overview_id', None) else 'disabled')
+            self.primary.configure(state='normal' if getattr(self, 'overview_id', None) or self.can_live() else 'disabled')
         if not self.app.busy and self.stage == 'photo':
-            self.primary.configure(state='normal' if self.selected_photo else 'disabled')
+            self.primary.configure(state='normal' if self.selected_photo or self.can_live() else 'disabled')
         self.timer = self.window.after(250, self.poll)
 
     def toggle_watch(self):
         if self.app.busy:
             return
         if self.app.paused:
-            self.app.begin_capture()
+            self.watch()
         else:
             self.app.pause_run()
 

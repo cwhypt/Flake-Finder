@@ -32,6 +32,7 @@ tools/mm_mock/out/
 *_domains/
 *_viewer/
 results/
+*_captures/
 example images/
 testing images/
 log_outputs/

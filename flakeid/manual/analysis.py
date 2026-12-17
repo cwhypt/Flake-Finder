@@ -13,6 +13,7 @@ def analyze_record(project, record, photo, settings, mask=None):
     record['settings'] = asdict(settings)
     result = detect(photo, settings, mask, substrate_rois=record.get('substrate_rois', []),
                     exclude_rois=record.get('exclude_rois', []))
+    record.pop('capture_analysis_error', None)
     record.pop('batch_analysis_error',None)
     result['measurements'] = measure_regions(result, record.get('measurement_rois', []))
     result['blob_candidates'] = deepcopy(result['candidates'])

@@ -85,15 +85,16 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(app.running)
         app.group.set('wafer A')
         with patch('flakeid.manual.workbench.filedialog.askdirectory', return_value=''):
-            app.begin_capture()
+            app.begin_folder_capture()
         self.assertFalse(app.running)
         app.folder.set(str(self.folder))
-        app.begin_capture()
+        app.acquisition_source = 'folder'
+        app.begin_folder_capture()
         self.assertTrue(app.running)
         self.assertFalse(app.setup_open.get())
         app.pause_run()
-        self.assertEqual(app.begin_button.cget('text'), '继续采集')
-        app.begin_capture()
+        self.assertEqual(app.begin_button.cget('text'), '实时取景／拍照…')
+        app.begin_folder_capture()
         self.assertFalse(app.paused)
 
     def test_flake_selection_detail_review_and_return_to_exploration(self):
