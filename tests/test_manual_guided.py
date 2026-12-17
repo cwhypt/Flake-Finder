@@ -101,6 +101,25 @@ class GuidedTests(unittest.TestCase):
         guide.go('done')
         self.assertIn('未导出', guide.hint.get())
 
+    def test_returning_to_low_magnification_restores_the_view_the_target_was_picked_in(self):
+        self.app.show(self.app.image, 1.5)
+        self.app.canvas.update_idletasks()
+        self.app.canvas.xview_moveto(0.25)
+        self.app.canvas.yview_moveto(0.125)
+        before = (self.app.display_factor[0], self.app.canvas.xview()[0], self.app.canvas.yview()[0])
+        guide = self.enter_photo()
+        guide.act()   # photo -> quality
+        guide.act()   # quality -> return_low
+        self.assertEqual(guide.stage, 'return_low')
+        self.app.show(self.app.image, 0.5)            # the user wandered elsewhere meanwhile
+        self.app.canvas.xview_moveto(0.0)
+        guide.act()
+        self.assertEqual(self.app.current_id, self.low['id'])
+        after = (self.app.display_factor[0], self.app.canvas.xview()[0], self.app.canvas.yview()[0])
+        self.assertAlmostEqual(before[0], after[0], places=3)
+        self.assertAlmostEqual(before[1], after[1], places=2)
+        self.assertAlmostEqual(before[2], after[2], places=2)
+
     def test_rejection_waits_for_a_new_photo_without_advancing(self):
         guide = self.enter_photo()
         guide.reject()
