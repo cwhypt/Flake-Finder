@@ -1,10 +1,12 @@
 """One decision at a time, shared by real acquisition and the synthetic tutorial."""
 from copy import deepcopy
+import threading
 import tkinter as tk
 from tkinter import filedialog, ttk
 
 import cv2
 
+from . import crossscale
 from .acquisition import review_capture
 from .images import read_image
 from .objectives import checklist
@@ -18,6 +20,7 @@ class GuidedSession:
         self.closed, self.timer = False, None
         self.stage, self.signature = None, None
         self.selected_photo = None
+        self.cross, self.cross_shown = {}, {}         # image id -> position check (None while it runs) / the one shown
         # where the low-magnification view was when the flake was picked; kept in the project, so closing this window
         # (or the program) mid-capture still returns there
         saved = app.project.data.get('return_view') if app.active_target else None
@@ -354,7 +357,8 @@ class GuidedSession:
         target = next(c for c in self.app.project.data['candidates'] if c['id'] == self.app.active_target)
         source = self.app.project.image(target['image_id'])
         image = read_image(self.app.project.asset(source['file']))
-        reference.load(image, source['id'], '低倍率参考 · '+target['name'], boxes=[[*target['roi'], 'yellow']])
+        self.reference_args = (image, source['id'], '低倍率参考 · '+target['name'], [*target['roi'], 'yellow'])
+        reference.load(image, source['id'], self.reference_args[2], boxes=[self.reference_args[3]])
         self.choices = tk.Listbox(self.body, height=3, exportselection=False)
         self.choices.pack(fill='x')
         self.choices.bind('<<ListboxSelect>>', lambda e: self.choose_photo())
@@ -395,6 +399,40 @@ class GuidedSession:
             record = self.photo_rows[selected[0]]
             self.selected_photo = record['id']
             self.picture(record)
+            self.cross_shown.pop(record['id'], None)
+            self.check_position(record['id'])
+
+    def check_position(self, image_id):
+        """Find where the new photo lies on the low-magnification photo (background; a hint, never a confirmation)."""
+        if image_id in self.cross:
+            return
+        self.cross[image_id] = None
+        project, results = self.app.project, self.cross     # the worker holds no Tk objects (they must die in the main thread)
+
+        def work():
+            try:
+                result = crossscale.search(project, image_id)
+            except Exception as exc:                   # a hint must never break capture
+                result = dict(image_id=image_id, verdict='unavailable', message='位置核对没有完成：%s' % exc)
+            results[image_id] = result
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_position(self):
+        image_id = self.selected_photo
+        result = self.cross.get(image_id) if image_id else None
+        if result is None or self.cross_shown.get(image_id) is result or self.app.busy:
+            return
+        self.cross_shown[image_id] = result
+        if result['verdict'] != 'unavailable':
+            crossscale.remember(self.app.project, result)
+            self.app.project.save()
+        self.app.debug_event('cross_scale', **{k: v for k, v in result.items() if k != 'message'})
+        pane = getattr(self, 'reference_pane', None)
+        if self.stage == 'photo' and pane is not None and pane.winfo_exists() and result.get('rect_px'):
+            image, key, title, box = self.reference_args
+            pane.load(image, key, title, boxes=[box, [*result['rect_px'], 'cyan']])
+        if self.stage == 'photo':
+            self.notice.set(result['message'])
 
     def confirm_photo(self):
         if not self.selected_photo:
@@ -422,7 +460,20 @@ class GuidedSession:
         if record['settings']['objective'] == '50x':
             self.button('并排复核／选择台阶…', self.detail)
             self.button('照片需重拍', self.retake)
+        cross = record.get('cross_scale') or {}
+        if cross.get('verdict') == 'consistent':
+            linked = any(v['high_id'] == record['id'] and v['status'] in ('confirmed', 'manual')
+                         for v in self.app.project.data['links'])
+            self.notice.set(cross['message'] if not linked else '这张照片的视野位置已记录（地图上的紫色框）。')
+            if not linked:
+                self.button('记录视野位置（空间配准）', self.use_position)
         self.action('保留照片，继续倍率清单 →', lambda: self.go('lens'))
+
+    def use_position(self):
+        crossscale.use(self.app.project, self.selected_photo)
+        self.app.project.save()
+        self.app.debug_event('cross_scale_used', image_id=self.selected_photo)
+        self.notice.set('已记录这张照片的视野位置；它显示在局部地图上（紫色框）。这不代表图像质量或层数已确认。')
 
     def detail(self):
         from .reviewui import DetailReview
@@ -537,6 +588,7 @@ class GuidedSession:
                 self.refresh_explore()
             elif self.stage == 'photo':
                 self.refresh_photos()
+                self.show_position()
             elif self.stage == 'map' and self.app.map_result is not None:
                 if self.signature != id(self.app.map_result):
                     self.signature = id(self.app.map_result)

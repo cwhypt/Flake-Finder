@@ -339,6 +339,17 @@ def preview(project, component_id, selected_id=None, max_side=1500):
         x, y, w, h = tile['rect_px']
         colour = (0, 255, 255) if tile['image_id'] == selected_id else (180, 140, 70)
         cv2.rectangle(canvas, (x, y), (x + w - 1, y + h - 1), colour, 2 if tile['image_id'] == selected_id else 1)
+    fields = []                                    # where confirmed higher-magnification photos lie on these photos
+    placed = {r['id'] for r in records}
+    for link in project.data['links']:
+        if link['status'] not in ('confirmed', 'manual') or link['low_id'] not in placed:
+            continue
+        lx, ly, lw, lh = link['rect_px']
+        x, y = (np.array(nodes[link['low_id']]['xy_px']) + [lx, ly] - low) * factor
+        field = [int(round(x)), int(round(y)), max(2, int(round(lw * factor))), max(2, int(round(lh * factor)))]
+        fields.append(dict(image_id=link['high_id'], link_id=link['id'], rect_px=field,
+                           objective=project.image(link['high_id'])['settings']['objective']))
+        cv2.rectangle(canvas, (field[0], field[1]), (field[0] + field[2], field[1] + field[3]), (200, 60, 255), 1)
     markers = []
     for target in project.data['candidates']:
         from .catalogue import observations
@@ -372,7 +383,7 @@ def preview(project, component_id, selected_id=None, max_side=1500):
         navigation = dict(target_id=active, offset_from_view_centre_px=delta.tolist(),
                           inside_current_view=bool(abs(delta[0]) <= selected['width']/2 and abs(delta[1]) <= selected['height']/2),
                           axes='Image +X is right, +Y is down; not stage travel directions')
-    return dict(image=canvas, tiles=tiles, markers=markers, origin_px=low.tolist(), scale=factor, navigation=navigation,
+    return dict(image=canvas, tiles=tiles, fields=fields, markers=markers, origin_px=low.tolist(), scale=factor, navigation=navigation,
                 coverage=coverage,coverage_stats=dict(covered_preview_px=int((coverage>0).sum()),
                     overlap_preview_px=int((coverage>1).sum()),max_count=int(coverage.max()),
                     preview_scale=factor,interpretation='Acquired-image coverage at preview resolution, not focus/analysis quality'),
@@ -392,6 +403,9 @@ def coverage_overlay(result):
     for tile in result['tiles']:
         x,y,w,h=tile['rect_px']
         cv2.rectangle(image,(x,y),(x+w-1,y+h-1),(0,255,255) if tile.get('selected') else (170,150,90),2 if tile.get('selected') else 1)
+    for field in result.get('fields', []):
+        x,y,w,h=field['rect_px']
+        cv2.rectangle(image,(x,y),(x+w,y+h),(200,60,255),1)
     for marker in result['markers']:
         cv2.circle(image,tuple(np.rint(marker['position_px']).astype(int)),6,(255,255,255),2)
     return image
