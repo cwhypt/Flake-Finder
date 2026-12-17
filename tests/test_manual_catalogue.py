@@ -144,6 +144,15 @@ class CatalogueTests(unittest.TestCase):
         self.assertTrue(all(checksum(chip/r['path'])==r['sha256'] for r in manifest['files']))
         with self.assertRaisesRegex(ValueError,'empty'):
             export_run(self.project,run,'chip A')
+        with open(chip/'designer_import.csv',newline='',encoding='utf-8-sig') as handle:
+            rows=list(csv.DictReader(handle))
+        self.assertEqual([(r['flake'],r['picture'],r['objective']) for r in rows],[('chip_A-f0001','100x/chip_A_F001_50x_001.tif','50x')])
+        self.assertTrue((chip/rows[0]['picture']).is_file())
+        self.assertIn('Import flake',(chip/'designer_import.txt').read_text(encoding='utf-8'))
+        with open(chip/'data'/'retake.csv',newline='',encoding='utf-8-sig') as handle:
+            retake=list(csv.DictReader(handle))
+        self.assertTrue(all(r['retake_reason'] for r in retake))
+        self.assertNotIn(('50x','captured'),[(r['objective'],r['retake_reason']) for r in retake])
         self.assertFalse((run/'kept').exists(),'nothing is kept unless the operator marked it')
         from flakeid.manual.catalogue import update_target
         update_target(self.project,self.target['id'],self.target.get('name','F'),'', 'keep')

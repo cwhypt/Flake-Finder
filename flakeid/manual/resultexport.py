@@ -190,6 +190,12 @@ def export(project, output, target_ids=None, data_subdir=''):
     csv_table(data/'manual_flakes.csv',rows,summary_fields)
     photo_csv = [dict(target_id=r['id'],**p) for r in rows for p in r['photos']]
     csv_table(data/'photos.csv',photo_csv,['target_id','image_id','name','objective','ownership','quality'])
+    # The original's <piece>_retake.csv (scan.retake_rows): the targets still without a good picture, with the reason.  Here: each
+    # objective of a flake's checklist that is not 'captured' (missing / retake / pending) and the review of its photographs.
+    reasons={'missing':'not photographed','retake':'photo needs retaking','pending':'photo ownership not yet confirmed'}
+    todo=[dict(target_id=r['id'],name=r['name'],sample_group=r['sample_group'],objective=item['objective'],retake_reason=reasons.get(item['state'],item['state']))
+          for r in rows for item in r['checklist'] if item['state']!='captured']
+    csv_table(data/'retake.csv',todo,['target_id','name','sample_group','objective','retake_reason'])
     write_json(data/'table-mapping.json',mapping)
     write_json(output/'catalogue.json',dict(schema_version=1, targets=rows,images=image_rows,
                simulation=bool(project.data.get('simulation')),simulation_warning=project.data.get('simulation_warning'),
@@ -233,13 +239,18 @@ def export_run(project, run_dir, chip, target_ids=None, mark_for_designer=False)
     rows = [r for r in records(project) if target_ids is None or r['id'] in target_ids]    # (the order export() numbers them in)
     folder = run_dir/chip_name/'100x'
     folder.mkdir()
-    written = []
+    written, imports = [], []
     for number, row in enumerate(rows, 1):
         for k, photo in enumerate([p for p in row['photos'] if p.get('objective') == '50x' and p.get('ownership') in ('overview', 'confirmed')], 1):
             record = project.image(photo['image_id'])
             name = scan.image_name(chip_name, '%02d_F%03d' % (number, number), '50x', k)
             write_image(folder/name, read_image(project.asset(record['file'])))
             written.append(name)
+            info = project.data.get('sample_info', {}).get(row['sample_group'], {})
+            imports.append(dict(flake='%s-f%04d' % (chip_name, number), name=row['name'], picture='100x/'+name, objective=photo['objective'],
+                                um_per_px=record['settings'].get('pixel_um'), material=info.get('material'), oxide_nm=info.get('oxide_nm'),
+                                layers_reference_unverified=row['layers'], photo_state=photo['ownership']))
+    write_designer_import(run_dir/chip_name, imports)
     scan.make_afm_scans(run_dir)
     kept = [(n, r) for n, r in enumerate(rows, 1) if r.get('decision') == 'keep']
     if kept:
@@ -255,6 +266,22 @@ def export_run(project, run_dir, chip, target_ids=None, mark_for_designer=False)
         scan.write_copy_done(run_dir, [chip_name], rebuild=True)
     summary.update(run_directory=str(run_dir), chip=chip_name, kept_flakes=len(kept), pictures_100x=len(written), designer_marker=bool(mark_for_designer))
     return summary
+
+
+DESIGNER_IMPORT_NOTE = """vdW Stack Designer: the manual microscope's photographs are not a scan run, so the designer cannot build them as one
+(it needs the scan program's tile viewer, per-picture region files and stage positions).  Use its own route for flakes
+from any microscope picture: Library > Imported flakes > Import flake.  Choose the picture below (column picture), set its
+scale (um_per_px; the designer asks for two points a known distance apart, or an objective's value), draw or auto-find the
+outline, enter material and oxide_nm, and the thickness.  layers_reference_unverified is the manual port's own colour-path
+estimate (not a measurement): confirm the thickness (AFM, or Estimate thickness from colour in the designer) before using it.
+"""
+
+
+def write_designer_import(chip_folder, imports):
+    """designer_import.csv + a note next to the chip's viewer: what to type into the designer's Import flake window."""
+    fields = ['flake', 'name', 'picture', 'objective', 'um_per_px', 'material', 'oxide_nm', 'layers_reference_unverified', 'photo_state']
+    csv_table(Path(chip_folder)/'designer_import.csv', imports, fields)     # (names are the operator's text: csv_table guards formulas)
+    (Path(chip_folder)/'designer_import.txt').write_text(DESIGNER_IMPORT_NOTE, encoding='utf-8')
 
 
 def write_html(path, rows, images, data_prefix=''):
