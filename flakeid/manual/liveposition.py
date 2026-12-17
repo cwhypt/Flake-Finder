@@ -126,7 +126,7 @@ class LivePositioner:
         timing = dict(tried=tried, live_features=len(own[0]), features_ms=features_ms,
                       total_ms=(time.perf_counter() - started) * 1000)
         if best is None:
-            return dict(timing, status='lost', reason='画面与已拍照片重叠不足，或物镜/对焦与地图不一致')
+            return dict(timing, status='lost', reason=lost_reason(tried, len(own[0]), self.settings.min_matches))
         row, result = best
         self.last = row['record']['id']
         xy = np.array(row['xy_px']) + result['shift_px']
@@ -136,6 +136,30 @@ class LivePositioner:
         found.update(coverage(found, [r for r in self.refs if r['component_id'] == row['component_id']
                                       and r['record']['id'] not in self.exclude]))
         return found
+
+
+GENERIC_LOST = '画面与已拍照片重叠不足，或物镜/对焦与地图不一致'
+
+
+def lost_reason(tried, live_features, min_matches):
+    """Why the live view could not be placed, in the operator's terms, from what the matcher said about each photo.
+
+    The matcher reports a reason per reference photo; the most useful one decides: too few features (blurred or bare
+    substrate), a scale / rotation difference (another objective or a turned camera), a near miss, too little overlap."""
+    reasons = [str(t.get('reason') or '') for t in tried]
+    if live_features < min_matches or (reasons and all('too few distinctive features' in r for r in reasons)):
+        return ('画面里能用来定位的特征点太少（%d 个，至少约 %d 个）：多半是没对准焦，或这里是空白基底；'
+                '先对焦，或移到有边缘、杂质、flake 的地方' % (live_features, min_matches))
+    if any('rotation or scale change' in r for r in reasons):
+        return '画面和地图的缩放或方向不一致：确认已切到与地图相同的物镜，相机方向没有转动'
+    near = [t for t in tried if (t.get('inliers') or 0) >= max(3, min_matches // 2)]
+    if near:
+        return '快要对上了（%d 个一致的点，需要 %d 个）：保持画面稳定，或再靠近已拍区域一点' % (
+            max(t['inliers'] for t in near), min_matches)
+    overlaps = [t['overlap'] for t in tried if t.get('overlap') is not None]
+    if overlaps:
+        return '与已拍照片的重叠太少（最多约 %d%%）：向已拍区域靠近一些' % round(100 * max(overlaps))
+    return GENERIC_LOST
 
 
 def coverage(position, refs, cell=8):
@@ -213,7 +237,19 @@ def guidance(position, goal, tolerance_px, pixel_um=None):
     for value, positive, negative in ((delta[0], '右', '左'), (delta[1], '下', '上')):
         if abs(value) > tolerance_px * 0.5:
             parts.append('%s %s' % (positive if value > 0 else negative, length(abs(value), pixel_um)))
-    return dict(result, state='move', text='在画面中心的' + '、'.join(parts) + ('' if inside else '（目前在画面外）'))
+    return dict(result, state='move', text='在画面中心的' + '、'.join(parts) + ('' if inside else '（目前在画面外）'),
+                action=action_text(delta, tolerance_px))
+
+
+def action_text(delta, tolerance_px):
+    """What to do about it, in picture directions: the view has to travel toward the goal, so the picture content moves
+    the other way.  Which knob does that depends on the stage, so no knob direction is named."""
+    parts, opposite = [], []
+    for value, positive, negative in ((delta[0], '右', '左'), (delta[1], '下', '上')):
+        if abs(value) > tolerance_px * 0.5:
+            parts.append(positive if value > 0 else negative)
+            opposite.append(negative if value > 0 else positive)
+    return '把视野向%s移；画面里的内容会向%s走' % (''.join(parts), ''.join(opposite)) if parts else ''
 
 
 _SMALL = OrderedDict()          # file -> photo reduced to <= 320 px: rebuilding the mini-map after each capture stays cheap
@@ -266,3 +302,108 @@ def map_items(project, component_id):
 
 def to_thumbnail(rendered, point_xy):
     return ((np.asarray(point_xy, float) - rendered['origin_px']) * rendered['scale']).tolist()
+
+
+class ApproachTracker:
+    """Is each new locate bringing the view closer to the goal?  Plain words for "wrong way", "overshot" and "slow down".
+
+    Fed one guidance per locate result (not per screen refresh) with the time of the frame that was located.  It only
+    reads the distances the positioner already gives; it never gates anything, and it forgets after a pause, a lost
+    position or a new goal."""
+
+    MAX_GAP = 3.0         # seconds between locates after which the history is dropped
+    KEEP = 6
+
+    def __init__(self):
+        self.rows = []
+        self.key = None
+
+    def reset(self):
+        self.rows, self.key = [], None
+
+    def update(self, guidance, now, key=None):
+        """Returns dict(state, text); state is one of '', 'closer', 'farther', 'overshot', 'slow'."""
+        quiet = dict(state='', text='')
+        if guidance.get('state') not in ('move', 'centred') or 'dx' not in guidance:
+            self.reset()
+            return quiet
+        if key != self.key or (self.rows and now - self.rows[-1][0] > self.MAX_GAP):
+            self.rows, self.key = [], key
+        if self.rows and now <= self.rows[-1][0]:      # the same locate result seen again
+            return self.read(guidance)
+        self.rows = (self.rows + [(now, guidance['dx'], guidance['dy'], guidance['distance'])])[-self.KEEP:]
+        return self.read(guidance)
+
+    def read(self, guidance):
+        tolerance = max(guidance.get('tolerance_px') or 0.0, 1.0)
+        rows = self.rows
+        if len(rows) < 3 or guidance['state'] == 'centred':
+            return dict(state='', text='')
+        distances = [row[3] for row in rows]
+        ups = sum(b > a + 0.15 * tolerance for a, b in zip(distances, distances[1:]))
+        downs = sum(b < a - 0.15 * tolerance for a, b in zip(distances, distances[1:]))
+        steps = len(distances) - 1
+        # Overshot: the goal used to lie on one side and now lies on the other, after the view got near it.
+        before, now_ = np.array(rows[-3][1:3]), np.array(rows[-1][1:3])
+        crossed = float(before @ now_) < 0 and min(distances[-3:]) <= 3 * tolerance and distances[-1] > tolerance
+        if crossed:
+            return dict(state='overshot', text='过头了，往回一点（目标已经在另一侧）')
+        if ups >= max(2, steps - 1) and distances[-1] - distances[0] > tolerance:
+            return dict(state='farther', text='越走越远：方向可能反了，试试反方向')
+        speed = float(np.hypot(*(np.array(rows[-1][1:3]) - np.array(rows[-2][1:3])))) / max(rows[-1][0] - rows[-2][0], 1e-6)
+        if downs >= max(2, steps - 1):
+            if distances[-1] <= 3 * tolerance and speed * 0.5 > distances[-1]:
+                return dict(state='slow', text='快到了，放慢，一小格一小格地转')
+            return dict(state='closer', text='在靠近目标')
+        return dict(state='', text='')
+
+
+GOAL_BGR = dict(target=(255, 229, 0), **{'return': (129, 64, 255)})
+
+
+def goal_arrow(position, goal, key, shape, guidance):
+    """Where the goal lies in the live frame and whether an arrow is wanted (not when centred, lost or on another map)."""
+    if (position is None or position.get('status') != 'located' or goal is None or guidance.get('state') != 'move'
+            or goal['component_id'] != position['component_id']):
+        return None
+    x, y = to_frame_px(position, goal['xy_px'])
+    height, width = shape[:2]
+    return dict(key=key, point=[x, y], inside=bool(0 <= x < width and 0 <= y < height),
+                um=guidance.get('um'), tolerance_px=guidance.get('tolerance_px'))
+
+
+def draw_arrow(frame, arrow):
+    """A copy of the live frame with an arrow from the middle toward the goal; at the border when the goal is outside.
+
+    Display only: captures come from the camera's own frame, never from this copy."""
+    if arrow is None:
+        return frame
+    out = frame.copy()
+    height, width = out.shape[:2]
+    centre = np.array([width / 2.0, height / 2.0])
+    vector = np.array(arrow['point'], float) - centre
+    distance = float(np.hypot(*vector))
+    if distance < 1:
+        return frame
+    direction = vector / distance
+    margin = 0.08 * min(width, height)
+    if arrow['inside']:
+        end = centre + direction * max(0.0, distance - 0.05 * width)
+    else:
+        reach = min((width / 2.0 - margin) / abs(direction[0]) if direction[0] else np.inf,
+                    (height / 2.0 - margin) / abs(direction[1]) if direction[1] else np.inf)
+        end = centre + direction * reach
+    colour = GOAL_BGR.get(arrow['key'], (0, 255, 255))
+    thickness = max(2, width // 320)
+    start = centre + direction * 0.04 * width
+    if float(np.hypot(*(end - start))) > 0.04 * width:
+        cv2.arrowedLine(out, tuple(int(v) for v in start), tuple(int(v) for v in end), (0, 0, 0), thickness + 3,
+                        cv2.LINE_AA, tipLength=0.2)
+        cv2.arrowedLine(out, tuple(int(v) for v in start), tuple(int(v) for v in end), colour, thickness, cv2.LINE_AA,
+                        tipLength=0.2)
+        label = '%.0f um' % arrow['um'] if arrow.get('um') else '%.0f px' % (distance * 1.0)
+        at = (int(min(max(end[0] + 8, 4), width - 90)), int(min(max(end[1] - 8, 16), height - 4)))
+        scale = max(0.5, width / 1600.0)
+        cv2.putText(out, label, at, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), thickness + 2, cv2.LINE_AA)
+        cv2.putText(out, label, at, cv2.FONT_HERSHEY_SIMPLEX, scale, colour, max(1, thickness - 1), cv2.LINE_AA)
+    return out

@@ -58,6 +58,17 @@ class StabilityGate:
 
 
 def receipt(record, observation, mode, candidates):
+    """Colour and text of the capture receipt; the photo-quality warnings (soft, blown out, dark) are appended."""
+    color, text = _receipt(record, observation, mode, candidates)
+    warnings = record.get('quality_warnings') or []
+    if warnings:
+        text += ' ⚠ ' + '；'.join(warnings) + '。'
+        if color == 'green':
+            color = 'yellow'
+    return color, text
+
+
+def _receipt(record, observation, mode, candidates):
     """Color describes capture/workflow completion, never accepted layers/quality/ownership."""
     if record.get('capture_analysis_error'):
         return 'red', '照片已保存，但识别失败：%s。请检查照明/对焦后重拍。' % record['capture_analysis_error']

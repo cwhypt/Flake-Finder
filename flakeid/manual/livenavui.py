@@ -12,8 +12,8 @@ import cv2
 from PIL import Image, ImageTk
 
 from .catalogue import position as target_position
-from .liveposition import (LivePositioner, centering_tolerance_px, guidance, map_items, overlap_hint, render_map,
-                           to_frame_px, to_thumbnail)
+from .liveposition import (ApproachTracker, LivePositioner, centering_tolerance_px, goal_arrow, guidance, map_items,
+                           overlap_hint, render_map, to_frame_px, to_thumbnail)
 from .livefeedback import COLORS, same_view, thumbnail
 
 TARGET_COLOR, RETURN_COLOR = '#00e5ff', '#ff4081'
@@ -44,6 +44,8 @@ class NavigationPanel(ttk.Frame):
         self.rendered = None          # dict(component_id, signature, image, origin_px, scale)
         self.wanted = None            # (component_id, signature) of the render job in flight
         self.guidance = dict(state='lost', text='正在定位…')
+        self.tracker = ApproachTracker()
+        self.trend = dict(state='', text='')
         self.hint = None              # overlap_hint of the latest result (capture window only)
         self.last_status = None
         self.bitmap = None
@@ -76,9 +78,21 @@ class NavigationPanel(ttk.Frame):
                 found['target'] = dict(component_id=place['component_id'], xy_px=[place['x_px'], place['y_px']], label='目标')
         return found
 
-    def primary(self, found):
+    def primary_key(self, found):
         order = {'target': ['target'], 'return': ['return'], 'auto': ['return', 'target']}[self.goal_kind]
-        return next((found[k] for k in order if k in found), None)
+        return next((k for k in order if k in found), None)
+
+    def primary(self, found):
+        key = self.primary_key(found)
+        return found[key] if key else None
+
+    def arrow(self, frame_shape):
+        """The arrow to draw on a copy of the live frame (None when centred, lost or the goal is on another map)."""
+        found = self.goals()
+        key = self.primary_key(found)
+        with self.lock:
+            position = self.position
+        return goal_arrow(position, found.get(key), key, frame_shape, self.guidance) if key else None
 
     def reference_pixel_um(self):
         rows = self.positioner.refs
@@ -197,11 +211,20 @@ class NavigationPanel(ttk.Frame):
         located = position is not None and position.get('status') == 'located'
         width = position['size_px'][0] if located else 600
         self.guidance = guidance(position, goal, self.tolerance(width), self.reference_pixel_um())
+        if located and goal is not None:
+            when = position.get('fed_at') or time.monotonic()
+            self.trend = self.tracker.update(self.guidance, when, goal['label'])
+        else:
+            self.trend = self.tracker.update(dict(state='lost'), 0.0)
         if located and self.guidance['state'] not in ('lost', 'other_map'):
             if goal is None:
                 text = '画面已定位在地图上（%d 个匹配点）；还没有要对准的目标或原位。' % position['inliers']
             else:
                 text = '%s：%s' % (goal['label'], self.guidance['text'])
+                if self.guidance.get('action'):
+                    text += '\n' + self.guidance['action']
+                if self.trend['text']:
+                    text += '\n' + self.trend['text']
         else:
             text = self.guidance['text']
         self.text.set(text)
@@ -218,7 +241,7 @@ class NavigationPanel(ttk.Frame):
         recorder = self.app.debug_recorder()
         if recorder is not None and recorder.due('guidance', 0.5):
             recorder.event('guidance', goal_kind=self.goal_kind, goals=found, goal=goal and goal['label'],
-                           state=self.guidance['state'], text=text, dx=self.guidance.get('dx'),
+                           state=self.guidance['state'], text=text, trend=self.trend['state'], dx=self.guidance.get('dx'),
                            dy=self.guidance.get('dy'), distance=self.guidance.get('distance'),
                            tolerance_px=self.guidance.get('tolerance_px'),
                            located=located, view_xy_px=position.get('xy_px') if located else None)

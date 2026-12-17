@@ -75,6 +75,10 @@ class LiveNavTests(unittest.TestCase):
             view.confirmed.set(True)
             self.wait_until(lambda: view.nav.guidance['state'] == 'move')
             self.assertIn('左', view.nav.text.get())
+            self.assertIn('把视野向左移', view.nav.text.get())
+            arrow = view.nav.arrow((500, 600, 3))
+            self.assertIsNotNone(arrow)                                   # an arrow toward the flake is drawn on the live view
+            self.assertTrue(arrow['inside'])
             self.assertEqual(view.feedback_color, 'yellow')
             self.assertEqual(str(view.primary.cget('state')), 'disabled')
             self.assertTrue(any(box[4] == '#00e5ff' for box in view.pane.boxes))
@@ -82,6 +86,7 @@ class LiveNavTests(unittest.TestCase):
             self.wait_until(lambda: view.nav.guidance['state'] == 'centred')
             self.wait_until(lambda: str(view.primary.cget('state')) == 'normal')
             self.assertEqual(view.feedback_color, 'green')
+            self.assertIsNone(view.nav.arrow((500, 600, 3)))               # centred: no arrow
             self.wait_until(lambda: view.nav.bitmap is not None)       # mini-map was drawn
             view.primary_action()
             self.assertTrue(view.closed)
@@ -101,6 +106,29 @@ class LiveNavTests(unittest.TestCase):
             self.wait_until(lambda: str(back.primary.cget('state')) == 'normal')
             back.primary_action()
             self.assertTrue(back.closed)
+            self.assertEqual(len(self.app.project.data['images']), count)
+
+    def test_space_is_the_main_button_unless_a_widget_that_uses_space_has_the_focus(self):
+        from tkinter import ttk
+        count = len(self.app.project.data['images'])
+        with patch('flakeid.manual.cameraui.LiveCamera', NavCamera):
+            NavCamera.x = 120
+            view = self.app.begin_centering('target', '50x')
+            self.wait_until(lambda: view.camera is not None)
+            self.assertTrue(view.window.bind('<space>'))                   # the shortcut is installed
+            view.confirmed.set(True)
+            self.wait_until(lambda: view.nav.guidance['state'] == 'move')
+            self.assertEqual(view.space_key(), 'break')                    # not centred: the button is disabled, nothing happens
+            self.assertFalse(view.closed)
+            NavCamera.x = 6
+            self.wait_until(lambda: str(view.primary.cget('state')) == 'normal')
+            box = ttk.Checkbutton(view.window)
+            with patch.object(view.window, 'focus_get', return_value=box):
+                self.assertIsNone(view.space_key())                        # the tick box keeps its own Space
+            self.assertFalse(view.closed)
+            self.assertEqual(view.space_key(), 'break')
+            self.assertTrue(view.closed)
+            self.assertIn('return_live', self.app.project.data)             # it recorded the position, like the button
             self.assertEqual(len(self.app.project.data['images']), count)
 
     def test_lost_view_never_allows_recording(self):

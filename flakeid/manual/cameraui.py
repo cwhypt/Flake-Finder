@@ -8,9 +8,9 @@ import cv2
 
 from .camera import DEFAULT_CAMERA, LiveCamera, queue_snapshot
 from .livefeedback import COLORS, StabilityGate, receipt, same_view, thumbnail, view_metrics
-from .livefocus import FocusMeter, sharpness
+from .livefocus import FocusMeter
 from .livenavui import NavigationPanel
-from .liveposition import view_centre
+from .liveposition import draw_arrow, view_centre
 from .reviewui import PhotoPane
 
 
@@ -57,6 +57,7 @@ class CameraWindow:
         self.window.transient(app.root)
         self.window.protocol('WM_DELETE_WINDOW', self.close)
         self.window.bind('<Escape>', lambda e: self.close())
+        self.window.bind('<space>', self.space_key)
         target = next((c['name'] for c in self.project.data['candidates']
                        if c['id'] == self.context['target_id']), None)
         if centering:
@@ -89,10 +90,12 @@ class CameraWindow:
         self.status_label.pack(fill='x')
         self.focus_text = tk.StringVar()
         ttk.Label(self.controls, textvariable=self.focus_text, padding=(12, 0, 12, 4)).pack(fill='x')
+        ttk.Label(self.controls, text='快捷键：空格 = 下面的主按钮（抓拍／记录位置），Esc = 返回', foreground='#666666',
+                  padding=(12, 0, 12, 4)).pack(fill='x')
         self.controls.bind('<Configure>', lambda event: self.status_label.configure(wraplength=max(200, event.width - 24)))
         self.confirmed = tk.BooleanVar(value=False)
         ttk.Checkbutton(self.controls, text='我已手动切到 %s，并检查照明和对焦' % self.context['objective'],
-                        variable=self.confirmed).pack(anchor='w', padx=12)
+                        variable=self.confirmed, command=self.pane_focus).pack(anchor='w', padx=12)
         row = ttk.Frame(self.controls)
         row.pack(anchor='w', padx=12)
         ttk.Checkbutton(row, text='调试模式（保存实时画面和日志，用于调算法）', variable=app.debug_var).pack(side='left')
@@ -127,6 +130,7 @@ class CameraWindow:
                                   command=self.primary_action, state='disabled')
         self.primary.pack(side='right')
         self.window.grab_set()
+        self.pane_focus()
         recorder = app.debug_recorder()
         if recorder is not None:
             self.log_open(recorder)
@@ -152,8 +156,31 @@ class CameraWindow:
             return True, ''
         return self.nav.gate(self.gate.since)
 
+    def pane_focus(self):
+        """Keep the keyboard focus on the picture, so that Space is a shortcut and does not toggle a tick box."""
+        try:
+            self.pane.canvas.focus_set()
+        except tk.TclError:
+            pass
+
+    def space_key(self, event=None):
+        """Space = the main button (capture / record the position / back to the photo).  Hands are on the knobs.
+
+        Ignored while a button, tick box, list or text field has the keyboard focus, which use Space themselves."""
+        focused = self.window.focus_get()
+        if isinstance(focused, (ttk.Button, ttk.Checkbutton, ttk.Combobox, ttk.Entry, tk.Entry, tk.Listbox, ttk.Treeview)):
+            return None
+        if self.closed or str(self.primary.cget('state')) != 'normal':
+            return 'break'
+        self.primary_action()
+        return 'break'
+
+    def with_arrow(self, frame):
+        """The live frame, with an arrow toward the goal drawn on a copy for display; captures use the camera's own frame."""
+        return frame if self.nav is None else draw_arrow(frame, self.nav.arrow(frame.shape))
+
     def update_focus(self, frame):
-        self.focus_reading = self.focus.update(sharpness(frame), time.monotonic())
+        self.focus_reading = self.focus.observe(frame, time.monotonic())
         self.focus_text.set(FocusMeter.text(self.focus_reading))
 
     def debug_view(self, frame, current):
@@ -282,7 +309,7 @@ class CameraWindow:
                         max(200, self.view_size[1]) / frame.shape[0], 1)) < .001
                     if self.nav is not None:
                         boxes = boxes + self.nav.refresh(frame.shape)
-                    self.pane.load(frame, 'live', '实时画面 · 方框为待检查候选，十字为视野中心 · 右键拖动',
+                    self.pane.load(self.with_arrow(frame), 'live', '实时画面 · 方框为待检查候选，十字为视野中心 · 右键拖动',
                                    boxes=boxes, seed=(frame.shape[1] / 2, frame.shape[0] / 2))
                     if first or fitted and size != self.view_size:
                         self.pane.fit()
@@ -383,7 +410,7 @@ class CameraWindow:
             fitted = self.view_size is not None and abs(self.pane.scale - min(
                 max(200, self.view_size[0]) / frame.shape[1],
                 max(200, self.view_size[1]) / frame.shape[0], 1)) < .001
-            self.pane.load(frame, 'live', '实时画面 · 青色方框 = 目标，粉色方框 = 记录的原位', boxes=boxes,
+            self.pane.load(self.with_arrow(frame), 'live', '实时画面 · 青色方框 = 目标，粉色方框 = 记录的原位', boxes=boxes,
                            seed=(frame.shape[1] / 2, frame.shape[0] / 2))
             if first or fitted and size != self.view_size:
                 self.pane.fit()

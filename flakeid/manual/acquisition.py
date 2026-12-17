@@ -135,6 +135,13 @@ def import_capture(project, entry, locator=None):
         from .merges import canonical
         record['flake_association'] = dict(target_id=canonical(snapshot,context['target_id']), status='pending',
                                           source='operator_capture_context', spatial_registration=False)
+    from . import photoquality
+    try:
+        record['quality'] = photoquality.measure(photo)
+        record['quality_warnings'] = photoquality.assess(record['quality'], photoquality.peer_measurements(snapshot, record))
+    except (ValueError, cv2.error) as exc:      # a display-only check must never stop a photo being kept
+        record['quality_warnings'] = []
+        record['quality_error'] = str(exc)
     from .analysis import analyze_record
     try:
         detection = analyze_record(snapshot, record, photo, settings)
