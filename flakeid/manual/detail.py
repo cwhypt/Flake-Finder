@@ -5,7 +5,7 @@ import numpy as np
 from .screening import ScreeningUnavailable, applied, validate_profile
 
 
-def analyze(photo, settings, sample_info, detection, profile=None):
+def analyze(photo, settings, sample_info, detection, profile=None, seed_xy=None):
     from .. import hundred, screen100
     settings.validate()
     if settings.objective.lower() != '50x':
@@ -22,6 +22,13 @@ def analyze(photo, settings, sample_info, detection, profile=None):
     # functions accept float RGB, but their results on processed RGB remain experimental.
     rgb = photo[..., ::-1].astype(np.float32)
     valid = detection['valid']
+    if seed_xy is not None:
+        point = np.asarray(seed_xy, float)
+        h, w = valid.shape
+        if point.shape != (2,) or not np.isfinite(point).all() or not (0 <= point[0] < w and 0 <= point[1] < h):
+            raise ScreeningUnavailable('Manual seed must be inside the original photograph')
+        if not valid[int(point[1]), int(point[0])]:
+            raise ScreeningUnavailable('Manual seed is excluded, clipped or outside valid image coverage')
     substrate_mask = detection['substrate_mask'] & valid
     if substrate_mask.sum() < 25:
         raise ScreeningUnavailable('Too few usable substrate pixels; mark bare substrate regions')
@@ -33,7 +40,7 @@ def analyze(photo, settings, sample_info, detection, profile=None):
     prepared = np.where(valid[..., None], (np.nan_to_num(detection['contrast'])+1)*substrate, substrate).astype(np.float32)
     feat, reg, extra = screen100.features(prepared, material, (sample_info or {}).get('oxide_nm', 285),
                                          0.0, substrate=substrate,
-                                         pixel_um=settings.pixel_um, model_features=False)
+                                         pixel_um=settings.pixel_um, model_features=False, seed_xy=seed_xy)
     # Preserve the legacy clean mask but keep invalid/excluded pixels and their
     # physical safety margin out of the measured connected area.
     previous = reg.get('score100') or {}
@@ -75,7 +82,9 @@ def analyze(photo, settings, sample_info, detection, profile=None):
             c = np.array([feat.get('con_r', 0), feat.get('con_g', 0), feat.get('con_b', 0)])
             dist, n = RH._project(c, RH.PATH['50x'], RH.PATH_LAYERS['50x'])
             tolerance = (profile.get('tol') or {}).get('50x', 0.06)
-            n = float(n) if float(dist) <= tolerance else None
+            from .colourcal import within_support
+            supported = not profile.get('support_guard') or bool(within_support(c, RH.PATH['50x']))
+            n = float(n) if float(dist) <= tolerance and supported else None
             verdict.update(layers=n, path_distance=float(dist), score=RH.score100(clean, n),
                            tier=RH.tier100(clean, n))
         warnings.append('50x colour-path verdict is experimental and requires independent validation.')
@@ -87,6 +96,8 @@ def analyze(photo, settings, sample_info, detection, profile=None):
     report = dict(schema_version=1, status='complete', objective='50x',
                   engine='hundred.analyse + screen100.features/clean_score',
                   input_encoding='processed_rgb8', pixel_um=settings.pixel_um,
+                  selection=dict(method='manual_seed' if seed_xy is not None else 'automatic',
+                                 seed_xy=None if seed_xy is None else list(seed_xy)),
                   background_method=detection['background_method'], selected_contrast_norm=contrast_norm,
                   model_features=False, verified=False, found=found,
                   features={k: float(v) if np.isfinite(v) else None for k, v in feat.items()}, regions=reg,

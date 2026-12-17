@@ -444,6 +444,11 @@ class Workbench(Desktop):
             messagebox.showerror('Photo association', str(exc))
 
     def handle_result(self, kind, result):
+        if kind == 'colour_sample':
+            project, sample, receiver = result
+            self.project = project
+            receiver(sample)
+            return True
         if kind == 'manual_analysis':
             project, image_id, detection = result
             self.internal_attach = True

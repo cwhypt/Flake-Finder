@@ -1,6 +1,5 @@
 """One analysis route for folder captures and imported/project photographs."""
 from copy import deepcopy
-import numpy as np
 
 from .contrast import detect, measure_regions
 from . import screening
@@ -23,13 +22,15 @@ def analyze_record(project, record, photo, settings, mask=None):
     record.pop('screening_summary', None)
     record.pop('detail_analysis', None)
     record.pop('detail_warning', None)
+    record.pop('detail_review', None)
+    record.pop('colour_diagnostics', None)
     result['analysis_mode'] = 'contrast'
     if original_scale and settings.pixel_um is None:
         result['warnings'].append('Resolution does not match objective calibration; physical scale disabled.')
     if settings.objective.lower() == '50x':
         from .detail import analyze
         try:
-            detail = analyze(photo, settings, info, result, screening.active_profile(project))
+            detail = analyze(photo, settings, info, result, screening.active_profile(project, record), record.get('detail_seed_xy'))
             record['detail_analysis'] = detail['report']
             result['detail'] = detail
             result['analysis_mode'] = 'detail50'
@@ -40,12 +41,9 @@ def analyze_record(project, record, photo, settings, mask=None):
     elif info and info.get('screening', 'rhombo') != 'off':
         # Fill exclusions/invalid coverage before entering the original pipeline,
         # then conservatively omit targets whose bounding boxes meet invalid pixels.
-        prepared = photo.copy()
-        sub = result['substrate_mask'] & result['valid']
-        if sub.any():
-            prepared[~result['valid']] = np.median(photo[sub], axis=0)
+        prepared = screening.prepare_input(photo, result)
         try:
-            ranked = screening.screen(prepared, settings, info, screening.active_profile(project), name=record['name'])
+            ranked = screening.screen(prepared, settings, info, screening.active_profile(project, record), name=record['name'])
             candidates = []
             for c in ranked['candidates']:
                 x, y, w, h = [int(c[k]) for k in ('bbox_x', 'bbox_y', 'bbox_w', 'bbox_h')]
@@ -60,6 +58,19 @@ def analyze_record(project, record, photo, settings, mask=None):
         except Exception as exc:
             record['screening_warning'] = str(exc)
             result['warnings'].append('Rhombo screening unavailable: ' + str(exc))
+    if result['analysis_mode'] != 'contrast':
+        from .colourcal import diagnose_record
+        diagnostics = diagnose_record(project, record, photo, result)
+        if diagnostics:
+            record['colour_diagnostics'] = diagnostics
+            result['warnings'].extend(diagnostics['warnings'])
+            if diagnostics['substrate']['warning'] or diagnostics['substrate']['exposure_warning']:
+                result['warnings'].append('Substrate colour/intensity differs from the calibration reference; check white balance and exposure.')
+            if record.get('detail_analysis'):
+                record['detail_analysis']['colour_diagnostics'] = deepcopy(diagnostics)
+                record['detail_analysis']['warnings'].extend(diagnostics['warnings'])
+                if diagnostics['substrate']['warning'] or diagnostics['substrate']['exposure_warning']:
+                    record['detail_analysis']['warnings'].append('Substrate colour/intensity differs from calibration; check white balance and exposure.')
     record['detection_proposals'] = deepcopy(result['candidates'])
     record['blob_proposals'] = deepcopy(result['blob_candidates'])
     record['analysis_summary'] = dict(candidate_count=len(result['candidates']), mode=result['analysis_mode'],

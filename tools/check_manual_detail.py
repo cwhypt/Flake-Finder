@@ -23,12 +23,18 @@ def main():
     parser.add_argument('photos', type=Path)
     parser.add_argument('-o', '--output', type=Path, required=True)
     parser.add_argument('--pixel-um', type=float, required=True)
+    parser.add_argument('--seeds', type=Path, help='JSON mapping 50x photo filenames to original-pixel [x,y] seed points')
     args = parser.parse_args()
     settings = Settings(objective='50x', pixel_um=args.pixel_um).validate()
     paths = sorted(p for p in args.photos.rglob('*') if p.is_file() and p.name.lower().startswith('50x ')
                    and p.suffix.lower() in ('.jpg', '.jpeg', '.bmp', '.png', '.tif', '.tiff'))
     if not paths:
         parser.error('No 50x photographs found')
+    seeds = json.loads(args.seeds.read_text(encoding='utf8')) if args.seeds else {}
+    if not isinstance(seeds, dict) or set(seeds)-{p.name for p in paths}:
+        parser.error('Seed file must map known 50x photo filenames to [x,y] points')
+    if any(sum(p.name == name for p in paths) > 1 for name in seeds):
+        parser.error('Seeded filenames must be unique in the input directory')
     if args.output.exists() and any(args.output.iterdir()):
         parser.error('Output directory must be empty')
     args.output.mkdir(parents=True, exist_ok=True)
@@ -38,6 +44,9 @@ def main():
         record = project.add_image(path, settings)
         record['sample_group'] = path.parent.name
         set_sample_info(project, record['sample_group'], 'graphite', 285)
+        if path.name in seeds:
+            from flakeid.manual.review import set_seed
+            set_seed(project, record['id'], seeds[path.name])
         result = analyze_record(project, record, read_image(path), settings)
         detail = record.get('detail_analysis')
         if detail:

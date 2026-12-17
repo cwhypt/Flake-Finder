@@ -181,6 +181,8 @@ class Workspace(MapWorkbench):
         self.capture_lens.bind('<MouseWheel>', lambda event: 'break')
         self.calibration_button = ttk.Button(self.run_tab, text='标定当前照片的物镜 / µm·px⁻¹…', command=self.open_calibration)
         self.calibration_button.pack(fill='x', pady=(0, 6))
+        self.colour_button = ttk.Button(self.run_tab, text='颜色校准与诊断…', command=self.open_colour_calibration)
+        self.colour_button.pack(fill='x', pady=(0, 6))
         self.analysis_label = tk.StringVar(value='识别模式：普通对比度候选')
         ttk.Label(self.run_tab, textvariable=self.analysis_label, wraplength=335).pack(fill='x', pady=(0, 4))
         self.blobs_only = tk.BooleanVar(value=False)
@@ -235,7 +237,7 @@ class Workspace(MapWorkbench):
         self.detail_label = tk.StringVar(value='50× 照片可运行详细分析，结果与照片归属分别保存。')
         self.detail_info = ttk.Label(self.detail_report_section, textvariable=self.detail_label, wraplength=315)
         self.detail_info.pack(fill='x', pady=5)
-        self.detail_button = ttk.Button(self.detail_report_section, text='查看当前照片的 50× 分析', command=self.show_detail)
+        self.detail_button = ttk.Button(self.detail_report_section, text='并排复核 / 选择 50× 台阶…', command=self.show_detail)
         self.detail_button.pack(fill='x')
         self.return_button = ttk.Button(self.run_tab, text='3  拍完了，继续探索 →', command=self.continue_exploring)
         self.return_button.pack(fill='x')
@@ -439,6 +441,14 @@ class Workspace(MapWorkbench):
         from .calibrationui import Calibration
         Calibration(self)
 
+    def open_colour_calibration(self):
+        if self.busy or not self.project or not self.current_id:
+            return
+        if self.project.image(self.current_id)['settings']['objective'] not in ('10x', '50x'):
+            return
+        from .colourui import ColourCalibration
+        ColourCalibration(self)
+
     def switch_candidates(self):
         if self.busy or not self.project or not self.current_id:
             return
@@ -453,26 +463,10 @@ class Workspace(MapWorkbench):
     def show_detail(self):
         if self.busy or not self.project or not self.current_id:
             return
-        from tkinter import messagebox
-        record = self.project.image(self.current_id)
-        report = record.get('detail_analysis')
-        if not report:
-            messagebox.showinfo('50× 详细分析', record.get('detail_warning', '请选择 50× 照片，设置样品材料与像素标定，然后点击“识别候选”。'))
+        if self.project.image(self.current_id)['settings']['objective'].lower() != '50x':
             return
-        from ..hundred import overlay
-        self.show(overlay(self.image[..., ::-1], report['regions']))
-        popup = tk.Toplevel(self.root)
-        popup.title('50× 详细分析 · ' + record['name'])
-        popup.geometry('640x500')
-        text = tk.Text(popup, wrap='word', padx=12, pady=12)
-        text.pack(fill='both', expand=True)
-        verdict = report['verdict']
-        text.insert('end', '真实物镜：50×\n分析引擎：原版高倍率分析\n像素尺寸：%g µm/px\n找到台阶：%s\n最大 clean area：%.2f µm²\n层数参考：%s\n建议：%s（未经独立验证）\n\n' %
-                    (report['pixel_um'], '是' if report['found'] else '否', report['clean_um2'],
-                     '未标定' if verdict['layers'] is None else '%.1f' % verdict['layers'], verdict['tier']))
-        text.insert('end', '\n'.join(report['warnings']))
-        text.configure(state='disabled')
-        ttk.Button(popup, text='关闭', command=popup.destroy).pack(pady=8)
+        from .reviewui import DetailReview
+        DetailReview(self)
 
     def fit_view(self):
         if hasattr(self, 'display_image') and self.image is not None and not self.busy:
@@ -593,6 +587,11 @@ class Workspace(MapWorkbench):
         warning = record.get('detail_warning') or record.get('screening_warning')
         self.analysis_label.set('识别模式：' + {'rhombo': 'rhombo 排序', 'detail50': '50× 详细分析', 'contrast': '普通对比度候选'}.get(mode, mode)
                                 + ('\n回退原因：' + warning if warning else ''))
+        diagnostics = record.get('colour_diagnostics')
+        if diagnostics:
+            drift = diagnostics['substrate']
+            self.analysis_label.set(self.analysis_label.get()+'\n实验颜色版本：'+diagnostics['name']+
+                (' · 基底颜色/强度变化，请检查' if drift['warning'] or drift['exposure_warning'] else ''))
         report = record.get('detail_analysis')
         self.detail_label.set('50×：clean area %.1f µm² · %s · 实验结果，需复核' % (report['clean_um2'], report['verdict']['tier'])
                               if report else '50× 照片可运行详细分析；缺少标定时仍保留普通候选。')
@@ -602,8 +601,10 @@ class Workspace(MapWorkbench):
         else:
             self.detail_info.pack_forget()
             self.detail_button.pack_forget()
-        enabled(self.detail_button, bool(report) and not self.busy)
+        enabled(self.detail_button, record.get('settings', {}).get('objective', '').lower() == '50x' and not self.busy)
         enabled(self.calibration_button, self.project is not None and self.image is not None and not self.busy)
+        enabled(self.colour_button, self.project is not None and self.current_id is not None and not self.busy
+                and record.get('settings', {}).get('objective') in ('10x', '50x'))
         enabled(self.blobs_button, mode == 'rhombo' and not self.busy)
         reviewable = bool(self.pending.curselection()) or association.get('status') == 'pending'
         enabled(self.accept_button, not self.busy and reviewable)

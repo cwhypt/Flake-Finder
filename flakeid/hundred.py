@@ -131,7 +131,7 @@ def _flakes_near_centre(lin, subf, min_um2, n_max=3, pixel_um=None):
     return [(lab == i).astype(np.uint8) for _, i in comps[:n_max]]
 
 
-def _terrace_at(lin, tc, cy, cx, win=90):
+def _terrace_at(lin, tc, cy, cx, win=90, exact_seed=False):
     """(r, rf, terrace mask) of the connected area of colour tc around (cy, cx), holes (debris, bubbles) filled."""
     h, w = lin.shape[:2]
     r = cv2.GaussianBlur(lin / np.maximum(tc, 1.0), (0, 0), 1.0)      # 1 px: below the 100x resolution, removes sensor noise
@@ -143,7 +143,10 @@ def _terrace_at(lin, tc, cy, cx, win=90):
     ids, cnt = np.unique(c[c > 0], return_counts=True)
     if not len(ids):
         return r, rf, None
-    T = (lab == ids[cnt.argmax()]).astype(np.uint8)
+    label = int(lab[cy, cx]) if exact_seed else ids[cnt.argmax()]
+    if label == 0:
+        return r, rf, None
+    T = (lab == label).astype(np.uint8)
     T = cv2.morphologyEx(T, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
     # holes: the pieces of the rest that do not reach the frame edge.  (A flood fill from the corner pixel filled the
     # whole frame when the terrace covered that corner, and the far side of a flake that crosses the frame: substrate
@@ -153,7 +156,7 @@ def _terrace_at(lin, tc, cy, cx, win=90):
     return r, rf, (T.astype(bool) | ((bl > 0) & ~np.isin(bl, edge))).astype(np.uint8)
 
 
-def analyse(lin, substrate=None, expect=None, pixel_um=None):
+def analyse(lin, substrate=None, expect=None, pixel_um=None, seed_xy=None):
     """Boosted renderings of one 100x frame and the debris on its centre terrace.
 
     lin: linear RGB (dark subtracted, flat corrected).  Returns (colour8 RGB, signgray, regions): colour8 = each
@@ -167,13 +170,21 @@ def analyse(lin, substrate=None, expect=None, pixel_um=None):
     centre).  An off-centre shot otherwise made a terrace of the substrate or of a neighbour, and the screen judged
     that instead of the flake (2026-10-14: 214 of 1574 frames had bare substrate at the centre).  regions["seed"]:
     where the terrace was taken; found = False: no flake that fits is in the frame (the 100x shot missed it).
-    pixel_um optionally supplies a measured scale for another objective; None preserves the original 100x matrix."""
+    pixel_um optionally supplies a measured scale for another objective; None preserves the original 100x matrix.
+    seed_xy optionally selects the component at an operator's original-pixel point, with a local colour sample;
+    failure at that point does not trigger the automatic nearest-flake search."""
     px_um = float(np.sqrt(abs(np.linalg.det(_M100())))) if pixel_um is None else float(pixel_um)
     if not np.isfinite(px_um) or px_um <= 0:
         raise ValueError('pixel_um must be finite and positive')
     a_px = px_um ** 2
     h, w = lin.shape[:2]
     win = 90
+    if seed_xy is not None:
+        point = np.asarray(seed_xy, float)
+        if point.shape != (2,) or not np.isfinite(point).all() or not (0 <= point[0] < w and 0 <= point[1] < h):
+            raise ValueError('seed_xy must be an X/Y point inside the photograph')
+        seed_xy = (int(point[0]), int(point[1]))
+        win = 5
     exp_a = float((expect or {}).get("area_um2") or 0.0)
     exp_c = (expect or {}).get("contrast")
     sub = None if substrate is None else np.maximum(np.asarray(substrate, np.float32), 1.0)
@@ -198,16 +209,18 @@ def analyse(lin, substrate=None, expect=None, pixel_um=None):
                 c_col < 1.0 and (strong or not moved))      # (the centre's own terrace: as before)
 
     subf = None
-    centre_sub, subf = (False, None) if sub is None else _centre_is_substrate(lin, sub, win)
+    centre_sub, subf = (False, None) if sub is None or seed_xy is not None else _centre_is_substrate(lin, sub, win)
     best, found = None, True
     if not centre_sub:
-        cy, cx = h // 2, w // 2
-        tc = _mode_rgb(lin[cy - win:cy + win, cx - win:cx + win], step=3)[0]
-        r, rf, T = _terrace_at(lin, tc, cy, cx, win)
+        cy, cx = (h // 2, w // 2) if seed_xy is None else (seed_xy[1], seed_xy[0])
+        tc = _mode_rgb(lin[max(0, cy - win):min(h, cy + win), max(0, cx - win):min(w, cx + win)], step=3)[0]
+        r, rf, T = _terrace_at(lin, tc, cy, cx, win) if seed_xy is None else _terrace_at(lin, tc, cy, cx, win, exact_seed=True)
+        if seed_xy is not None:
+            found = T is not None
         cst, size_ok, col_ok = cost(T, tc, cy, cx, False)
         ok = size_ok and col_ok
         best = (cst, cy, cx, tc, False, r, rf, T, ok)
-        if ok or not (exp_a or exp_c is not None):
+        if seed_xy is not None or ok or not (exp_a or exp_c is not None):
             sub = None                              # (a centre terrace that fits is kept, as before: no search)
     if sub is not None:
         k = SEED_DS

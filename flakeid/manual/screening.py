@@ -29,7 +29,7 @@ from pathlib import Path
 import numpy as np
 
 PROFILE_KEYS = {"name", "oxide_shift_nm", "window_layers", "min_target_um2", "min_uniform_um2", "tol", "path",
-                "path_layers", "exclude_flags", "max_targets"}
+                "path_layers", "exclude_flags", "max_targets", "support_guard"}
 DEFAULT_EXCLUDE = ("thick_or_bulk", "low_contrast", "no_signal")
 
 
@@ -71,6 +71,8 @@ def validate_profile(data):
             raise ValueError("tol[%s] must be in (0, 1)" % mag)
     if 'max_targets' in data and (type(data['max_targets']) is not int or data['max_targets'] < 1):
         raise ValueError('max_targets must be a positive integer')
+    if 'support_guard' in data and type(data['support_guard']) is not bool:
+        raise ValueError('support_guard must be boolean')
     return data
 
 
@@ -81,7 +83,7 @@ def applied(profile):
     profile = validate_profile(profile or {})
     saved = dict(PATH=dict(RH.PATH), PATH_LAYERS=dict(RH.PATH_LAYERS), TOL=dict(RH.TOL),
                  WINDOW_LAYERS=RH.WINDOW_LAYERS, MIN_TARGET_UM2=RH.MIN_TARGET_UM2,
-                 MIN_UNIFORM_UM2=RH.MIN_UNIFORM_UM2, shift=RH._shift)
+                 MIN_UNIFORM_UM2=RH.MIN_UNIFORM_UM2, shift=RH._shift, layers_of=RH.layers_of)
     RH._cache.clear()
     try:
         for mag, pts in (profile.get("path") or {}).items():
@@ -94,6 +96,13 @@ def applied(profile):
             RH.MIN_TARGET_UM2 = float(profile["min_target_um2"])
         if "min_uniform_um2" in profile:
             RH.MIN_UNIFORM_UM2 = float(profile["min_uniform_um2"])
+        if profile.get('support_guard'):
+            from .colourcal import within_support
+            def guarded_layers(c, mag='10x'):
+                thin, layers = saved['layers_of'](c, mag)
+                thin = thin & within_support(c, RH._path(mag))
+                return thin, np.where(thin, layers, np.nan)
+            RH.layers_of = guarded_layers
         yield RH
     finally:
         RH.PATH.clear(); RH.PATH.update(saved["PATH"])
@@ -103,6 +112,7 @@ def applied(profile):
         RH.MIN_TARGET_UM2 = saved["MIN_TARGET_UM2"]
         RH.MIN_UNIFORM_UM2 = saved["MIN_UNIFORM_UM2"]
         RH._shift = saved["shift"]
+        RH.layers_of = saved['layers_of']
         RH._cache.clear()
 
 
@@ -129,19 +139,29 @@ def set_sample_info(project, sample_group, material, oxide_nm, screening="rhombo
     if project.data.get('sample_info', {}).get(group) != info:
         for record in project.data['images']:
             if record.get('sample_group', record.get('source_group', '')) == group:
-                for key in ('detail_analysis', 'detail_warning', 'screening_summary', 'screening_warning',
+                for key in ('detail_analysis', 'detail_warning', 'detail_review', 'colour_diagnostics', 'screening_summary', 'screening_warning',
                             'detection_proposals', 'blob_proposals', 'analysis_summary'):
                     record.pop(key, None)
     project.data.setdefault("sample_info", {})[group] = info
     return project.data["sample_info"][group]
 
 
-def active_profile(project=None):
+def active_profile(project=None, record=None):
     """The camera profile: the project's own ('screening_profile' dict), else configs/manual/rhombo_local.json, else {}."""
     inline = project.data.get("screening_profile") if project is not None else None
-    if inline:
-        return validate_profile(inline)
-    return load_profile(LOCAL_PROFILE) if LOCAL_PROFILE.is_file() else {}
+    profile = validate_profile(inline) if inline else (load_profile(LOCAL_PROFILE) if LOCAL_PROFILE.is_file() else {})
+    if project is not None and record is not None:
+        from .colourcal import resolve
+        profile = resolve(project, record, profile)
+    return profile
+
+
+def prepare_input(photo, detection):
+    prepared = photo.copy()
+    substrate = detection['substrate_mask'] & detection['valid']
+    if substrate.any():
+        prepared[~detection['valid']] = np.median(photo[substrate], axis=0)
+    return prepared
 
 
 def sample_requirements(sample_info, settings):
@@ -213,7 +233,8 @@ def screen(photo_bgr, settings, sample_info, profile=None, name="manual_photo"):
     limit = int(profile.get("max_targets", 40))
     cands = [_proposal(i + 1, r, terraces.get(str(r["terrace_id"])), pixel_um) for i, r in enumerate(rows[:limit])]
     return dict(candidates=cands, n_flakes=len(result.flakes), n_terraces=len(result.terraces), n_targets=len(rows),
-                oxide_shift_nm=float(shift), warnings=warnings, pixel_um=pixel_um)
+                oxide_shift_nm=float(shift), warnings=warnings, pixel_um=pixel_um,
+                substrate_rgb=np.asarray(result._substrate_rgb, float).tolist())
 
 
 def _proposal(rank, row, terrace, pixel_um):

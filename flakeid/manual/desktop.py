@@ -150,7 +150,7 @@ class Desktop(Window):
         state = self.project.image(self.current_id) if self.project and self.current_id else self.local_state(self.current_path)
         if state.get('settings') != asdict(settings) or state.get('sample_group', state.get('source_group', '')) != self.group.get().strip() or any(state.get(key, []) != value for key, value in (
                 ('substrate_rois', self.substrate_rois), ('exclude_rois', self.exclude_rois))):
-            for key in ('detail_analysis', 'detail_warning', 'screening_summary', 'screening_warning',
+            for key in ('detail_analysis', 'detail_warning', 'detail_review', 'colour_diagnostics', 'screening_summary', 'screening_warning',
                         'detection_proposals', 'blob_proposals', 'analysis_summary'):
                 state.pop(key, None)
         old_group = state.get('sample_group', state.get('source_group', ''))

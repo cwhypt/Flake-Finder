@@ -492,16 +492,22 @@ def clean_score(T, reg, flab, defects, px_um, lines=()):
                 poly=_polys(best, min_area=4.0))
 
 
-def features(lin, material, oxide_nm, t_nm, substrate=None, expect=None, pixel_um=None, model_features=True):
+def features(lin, material, oxide_nm, t_nm, substrate=None, expect=None, pixel_um=None, model_features=True, seed_xy=None):
     """Screening features of one 100x frame (linear RGB, optics pattern divided out); also the fine-terrace /
     wrinkle outlines for the viewer and designer.  substrate, expect: hundred.analyse (off-centre flakes).
     pixel_um overrides the original objective scale. model_features=False omits the RAW-camera thickness
-    sensitivity/fine-terrace model; the default retains the original microscope behaviour."""
+    sensitivity/fine-terrace model; the default retains the original microscope behaviour.
+    seed_xy is passed to the same terrace analysis for an explicit operator selection."""
     px_um = float(np.sqrt(abs(np.linalg.det(_M100())))) if pixel_um is None else float(pixel_um)
     if not np.isfinite(px_um) or px_um <= 0:
         raise ValueError('pixel_um must be finite and positive')
     h, w = lin.shape[:2]
-    c8, sg, reg = analyse(lin, substrate, expect) if pixel_um is None else analyse(lin, substrate, expect, pixel_um=pixel_um)
+    kwargs = {}
+    if pixel_um is not None:
+        kwargs['pixel_um'] = pixel_um
+    if seed_xy is not None:
+        kwargs['seed_xy'] = seed_xy
+    c8, sg, reg = analyse(lin, substrate, expect, **kwargs)
     tc = np.asarray(reg["terrace_rgb"], np.float32)          # the colour analyse took the terrace from (its seed)
     rf = _flatten(cv2.GaussianBlur(lin / np.maximum(tc, 1.0), (0, 0), 1.0))
     T = np.zeros((h, w), np.uint8)

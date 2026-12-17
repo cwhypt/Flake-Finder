@@ -27,7 +27,7 @@ def save_calibration(project, settings, pixel_um, width, height, source):
     if old != record:
         for image in project.data['images']:
             if image['settings']['objective'] == settings.objective:
-                for key in ('detail_analysis', 'detail_warning', 'screening_summary', 'screening_warning',
+                for key in ('detail_analysis', 'detail_warning', 'detail_review', 'colour_diagnostics', 'screening_summary', 'screening_warning',
                             'detection_proposals', 'blob_proposals', 'analysis_summary'):
                     image.pop(key, None)
     project.data.setdefault('objective_calibrations', {})[settings.objective] = record
