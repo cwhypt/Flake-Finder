@@ -39,6 +39,7 @@ class NavigationPanel(ttk.Frame):
         self.rendered = None          # dict(component_id, signature, image, origin_px, scale)
         self.wanted = None            # (component_id, signature) of the render job in flight
         self.guidance = dict(state='lost', text='正在定位…')
+        self.last_status = None
         self.bitmap = None
         self.title = tk.StringVar(value='位置（相对图片坐标，不是载物台坐标）')
         ttk.Label(self, textvariable=self.title, wraplength=300).pack(anchor='w')
@@ -85,15 +86,36 @@ class NavigationPanel(ttk.Frame):
             self.positioner.update_map()
             self.dirty = False
         self.fed, self.busy = now, True
-        threading.Thread(target=self.work, args=(frame.copy(),), daemon=True).start()
+        # The debug recorder is looked up here, on the Tk thread (it reads a Tk variable).
+        threading.Thread(target=self.work, args=(frame.copy(), self.app.debug_recorder()), daemon=True).start()
 
-    def work(self, frame):
+    def work(self, frame, recorder=None):
         try:
             result = self.positioner.locate(frame)
         except Exception as exc:    # a failed match must never break the live view
             result = dict(status='lost', reason='定位出错：%s' % exc)
+        if recorder is not None:
+            self.record(recorder, frame, result)
         with self.lock:
             self.position, self.result_stamp, self.busy = result, self.result_stamp + 1, False
+
+    def record(self, recorder, frame, result):
+        """Every locate result goes to the log; the frame is kept when the status changes and about once a second."""
+        try:
+            previous = self.last_status
+            self.last_status = result['status']
+            recorder.event('locate', objective=self.objective, refs=len(self.positioner.refs), **result)
+            if previous != result['status'] or recorder.due('locate_frame', 1.0):
+                brief = {k: result.get(k) for k in ('status', 'reason', 'component_id', 'xy_px', 'size_px',
+                                                    'reference_id', 'inliers', 'residual_px')}
+                recorder.frame(frame, 'locate_' + result['status'], locate=brief, sample_group=self.group,
+                               objective=self.objective)
+        except Exception as exc:    # debugging must never disturb the live view
+            self.last_status = None
+            try:
+                recorder.event('debug_error', error=repr(exc))
+            except Exception:
+                pass
 
     def map_changed(self):
         self.dirty = True
@@ -139,6 +161,13 @@ class NavigationPanel(ttk.Frame):
         else:
             text = self.guidance['text']
         self.text.set(text)
+        recorder = self.app.debug_recorder()
+        if recorder is not None and recorder.due('guidance', 0.5):
+            recorder.event('guidance', goal_kind=self.goal_kind, goals=found, goal=goal and goal['label'],
+                           state=self.guidance['state'], text=text, dx=self.guidance.get('dx'),
+                           dy=self.guidance.get('dy'), distance=self.guidance.get('distance'),
+                           tolerance_px=self.guidance.get('tolerance_px'),
+                           located=located, view_xy_px=position.get('xy_px') if located else None)
         component = position['component_id'] if located else (goal['component_id'] if goal else None)
         if component is None and self.positioner.refs:
             component = self.positioner.refs[-1]['component_id']

@@ -30,6 +30,17 @@ def same_view(reference, current):
     return bool(np.isfinite(response) and response >= .6 and np.linalg.norm(shift) <= .35)
 
 
+def view_metrics(reference, current):
+    """The numbers behind `same_view` (for debug logs); never gates anything."""
+    if reference is None or reference.shape != current.shape:
+        return None
+    window = cv2.createHanningWindow((current.shape[1], current.shape[0]), cv2.CV_32F)
+    shift, response = cv2.phaseCorrelate(reference, current, window)
+    return dict(std_anchor=float(reference.std()), std_now=float(current.std()),
+                mean_abs_diff=float(np.mean(np.abs(reference - current))), phase_response=float(response),
+                phase_shift=float(np.linalg.norm(shift)))
+
+
 class StabilityGate:
     def __init__(self, seconds=1.2):
         self.seconds = seconds

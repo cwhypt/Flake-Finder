@@ -7,6 +7,7 @@ way the target lies and how far the live view has moved from a remembered view. 
 """
 from copy import deepcopy
 import re
+import time
 
 import cv2
 import numpy as np
@@ -90,22 +91,29 @@ class LivePositioner:
         rows = self.candidates()
         ref_h, ref_w = rows[0]['record']['height'], rows[0]['record']['width']
         picture = frame if frame.shape[:2] == (ref_h, ref_w) else cv2.resize(frame, (ref_w, ref_h), interpolation=cv2.INTER_AREA)
+        started = time.perf_counter()
         own = features(picture, self.settings)
-        best = None
+        features_ms = (time.perf_counter() - started) * 1000
+        best, tried = None, []
         for row in rows:
             record = row['record']
             if (record['height'], record['width']) != (ref_h, ref_w):
                 continue
             result = match_pair(self.locator.descriptor(self.project, record), own,
                                 (record['height'], record['width'], 3), picture.shape, self.settings)
+            tried.append(dict(ref=record['id'], status=result['status'], reason=result.get('reason'),
+                              inliers=result.get('inliers'), residual_px=result.get('residual_px'),
+                              shift_px=result.get('shift_px'), overlap=result.get('overlap')))
             if result['status'] == 'matched' and (best is None or result['inliers'] > best[1]['inliers']):
                 best = (row, result)
+        timing = dict(tried=tried, live_features=len(own[0]), features_ms=features_ms,
+                      total_ms=(time.perf_counter() - started) * 1000)
         if best is None:
-            return dict(status='lost', reason='画面与已拍照片重叠不足，或物镜/对焦与地图不一致')
+            return dict(timing, status='lost', reason='画面与已拍照片重叠不足，或物镜/对焦与地图不一致')
         row, result = best
         self.last = row['record']['id']
         xy = np.array(row['xy_px']) + result['shift_px']
-        return dict(status='located', component_id=row['component_id'], xy_px=xy.tolist(), size_px=[ref_w, ref_h],
+        return dict(timing, status='located', component_id=row['component_id'], xy_px=xy.tolist(), size_px=[ref_w, ref_h],
                     reference_id=row['record']['id'], inliers=result['inliers'], residual_px=result['residual_px'],
                     live_size_px=[frame.shape[1], frame.shape[0]])
 

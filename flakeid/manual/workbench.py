@@ -68,6 +68,9 @@ class Workbench(Desktop):
         self.active_target = None
         self.capture_entry = None
         self.internal_attach = False
+        self._debug, self._debug_project = None, None
+        self.debug_var = tk.BooleanVar(value=False)
+        self.debug_var.trace_add('write', self.debug_changed)
         self.latest_detection = None
         from .localmap import Locator
         self.locator = Locator()
@@ -160,6 +163,61 @@ class Workbench(Desktop):
         self.canvas.bind('<Double-Button-1>', self.click_candidate)
         self.refresh_run_lists()
         root.after(500, self.tick)
+
+    # --- debug mode: keep many frames and detailed logs next to the project (see debuglog) ----------------------------
+    def debug_changed(self, *args):
+        if self.project is not None:
+            self.project.data['debug_mode'] = bool(self.debug_var.get())
+        if not self.debug_var.get() and self._debug is not None:
+            self._debug.event('debug_switched_off')
+            self._debug.close()
+            self._debug, self._debug_project = None, None
+        elif self.debug_var.get():
+            self.debug_recorder()
+
+    def debug_recorder(self):
+        """The recorder of this session, or None when debug mode is off. Call on the Tk thread."""
+        if not self.debug_var.get() or self.project is None:
+            return None
+        if self._debug is not None and self._debug_project != self.project.path:
+            self._debug.close()
+            self._debug = None
+        if self._debug is None:
+            from .debuglog import DebugRecorder
+            try:
+                self._debug = DebugRecorder(self.project.path.parent / (self.project.path.stem + '_debug'), self.project.path)
+            except OSError as exc:
+                self.debug_var.set(False)
+                messagebox.showerror('调试模式', '无法创建调试文件夹：%s' % exc)
+                return None
+            self._debug_project = self.project.path
+            self.log_run('调试模式已开启：调试记录保存在 ' + str(self._debug.folder))
+            self._debug.snapshot('project_at_start', self.project.data)
+        return self._debug
+
+    def debug_event(self, kind, **data):
+        recorder = self.debug_recorder()
+        if recorder is not None:
+            recorder.event(kind, **data)
+        return recorder
+
+    def open_debug_folder(self):
+        import os
+        import subprocess
+        import sys
+        if self.project is None:
+            return
+        folder = self._debug.folder if self._debug is not None else self.project.path.parent / (self.project.path.stem + '_debug')
+        if not folder.exists():
+            self.log_run('还没有调试记录；勾选“调试模式”后才会生成。')
+            return
+        try:
+            if sys.platform.startswith('win'):
+                os.startfile(str(folder))
+            else:
+                subprocess.Popen(['open' if sys.platform == 'darwin' else 'xdg-open', str(folder)])
+        except OSError as exc:
+            self.log_run('无法打开文件夹：%s（位置：%s）' % (exc, folder))
 
     def log_run(self, message):
         self.run_log.configure(state='normal')
@@ -299,6 +357,8 @@ class Workbench(Desktop):
             saved = project.data.get('active_capture_target')
             self.active_target = saved if any(c['id'] == saved for c in project.data['candidates']) else None
         super().attach_project(project)
+        if hasattr(self, 'debug_var'):
+            self.debug_var.set(bool(project.data.get('debug_mode')))
         if hasattr(self, 'folder'):
             run = project.data.get('capture_run', {})
             self.folder.set(run.get('folder', self.folder.get()))

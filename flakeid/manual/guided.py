@@ -72,6 +72,7 @@ class GuidedSession:
         if self.closed:
             return
         self.stage, self.signature = stage, None
+        self.app.debug_event('stage', stage=stage, active_target=self.app.active_target)
         self.notice.set('演示：黄色边框是当前该按的按钮。图片已预先生成；真实使用时由你移动、对焦和拍照。'
                         if self.demo else '黄色边框是当前操作；可关闭此窗口，之后从“继续流程”回来。')
         for widget in self.body.winfo_children() + self.secondary.winfo_children():

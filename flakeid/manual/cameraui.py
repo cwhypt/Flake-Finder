@@ -7,7 +7,7 @@ import time
 import cv2
 
 from .camera import DEFAULT_CAMERA, LiveCamera, queue_snapshot
-from .livefeedback import COLORS, StabilityGate, receipt, same_view, thumbnail
+from .livefeedback import COLORS, StabilityGate, receipt, same_view, thumbnail, view_metrics
 from .livenavui import NavigationPanel
 from .liveposition import view_centre
 from .reviewui import PhotoPane
@@ -46,8 +46,10 @@ class CameraWindow:
         self.candidates = []
         self.ignored_candidates = False
         self.gate = StabilityGate()
+        self.debug_key = None
+        self.title_base = ('实时对位 · ' if centering else '实时相机 · ') + self.context['objective']
         self.window = tk.Toplevel(app.root)
-        self.window.title(('实时对位 · ' if centering else '实时相机 · ') + self.context['objective'])
+        self.window.title(self.title_base)
         self.window.geometry('1100x820')
         self.window.minsize(800, 620)
         self.window.transient(app.root)
@@ -87,6 +89,10 @@ class CameraWindow:
         self.confirmed = tk.BooleanVar(value=False)
         ttk.Checkbutton(self.controls, text='我已手动切到 %s，并检查照明和对焦' % self.context['objective'],
                         variable=self.confirmed).pack(anchor='w', padx=12)
+        row = ttk.Frame(self.controls)
+        row.pack(anchor='w', padx=12)
+        ttk.Checkbutton(row, text='调试模式（保存实时画面和日志，用于调算法）', variable=app.debug_var).pack(side='left')
+        ttk.Button(row, text='打开调试文件夹', command=app.open_debug_folder).pack(side='left', padx=8)
         self.auto_capture = tk.BooleanVar(value=not centering)
         if not centering:
             ttk.Checkbutton(self.controls, text='画面稳定约 1.2 秒后自动抓拍（保留手动重拍）',
@@ -113,7 +119,43 @@ class CameraWindow:
                                   command=self.primary_action, state='disabled')
         self.primary.pack(side='right')
         self.window.grab_set()
+        recorder = app.debug_recorder()
+        if recorder is not None:
+            self.log_open(recorder)
         self.restart()
+
+    def log(self, kind, **data):
+        return self.app.debug_event(kind, window='centering' if self.centering else 'capture', **data)
+
+    def log_open(self, recorder):
+        try:
+            settings = self.app.context().get('settings')
+        except (ValueError, OSError):
+            settings = None
+        recorder.event('window_open', window='centering' if self.centering else 'capture', centering=self.centering,
+                       context=self.context, active_target=self.app.active_target, capture_settings=settings,
+                       return_live=self.app.project.data.get('return_live'),
+                       images=len(self.app.project.data['images']),
+                       map_nodes=len(self.app.project.data.get('local_map', {}).get('nodes', {})))
+        recorder.snapshot('project_window_open', self.app.project.data)
+
+    def debug_view(self, frame, current):
+        """Debug only: stability numbers about twice a second; keep the frame on every state change and every 2 s."""
+        recorder = self.app.debug_recorder()
+        if recorder is None:
+            return
+        state = (getattr(self, 'feedback_color', None), self.nav.guidance['state'] if self.nav is not None else None)
+        if recorder.due('view', .5):
+            recorder.event('view', window='centering' if self.centering else 'capture', color=state[0], nav=state[1],
+                           confirmed=self.confirmed.get(), auto_capture=self.auto_capture.get(),
+                           holding=self.holding(), pending=bool(self.pending_path),
+                           stable_for=None if self.gate.since is None else round(time.monotonic() - self.gate.since, 2),
+                           metrics=view_metrics(self.gate.anchor, current), status=self.status.get())
+        if state != self.debug_key:
+            self.debug_key = state
+            recorder.frame(frame, 'state_%s_%s' % state, color=state[0], nav=state[1])
+        elif recorder.due('periodic_frame', 2.0):
+            recorder.frame(frame, 'periodic', color=state[0], nav=state[1])
 
     def toggle_settings(self):
         if self.settings.winfo_manager():
@@ -140,6 +182,7 @@ class CameraWindow:
             w, h, fps, fourcc = MODES[self.mode.get()]
             self.camera = LiveCamera(dict(index=int(self.index.get()), width=w, height=h, fps=fps, fourcc=fourcc))
             self.camera.start()
+            self.log('camera_start', config=self.camera.config)
             self.status.set('正在连接相机…请等待第一帧；可以取消。')
             self.poll()
         except (ValueError, OSError, cv2.error) as exc:
@@ -147,6 +190,7 @@ class CameraWindow:
 
     def fail(self, error):
         self.primary.configure(state='disabled')
+        self.log('camera_error', error=str(error))
         self.pane.title.set('相机连接失败 · 上次画面仅供参考，不可拍照')
         self.feedback('red', str(error) + ' 可重试、更改相机设置，或返回选择备用照片来源。')
         if self.camera:
@@ -161,6 +205,9 @@ class CameraWindow:
                 not self.centering and (not self.app.running or self.app.paused)):
             self.close()
             return
+        title = self.title_base + (' · 调试中' if self.app.debug_var.get() else '')
+        if self.window.title() != title:
+            self.window.title(title)
         try:
             sample = self.camera.latest()
             if self.centering:
@@ -201,6 +248,7 @@ class CameraWindow:
                 elif not self.pending_path and self.receipt_record is None and not self.capture_error and current.std() < .008:
                     color, text = 'red', '画面过暗或纹理不足，无法可靠判断稳定。请检查照明/对焦，或使用手动抓拍。'
                 self.feedback(color, text)
+                self.debug_view(frame, current)
                 self.primary.configure(text=('返回确认照片归属 →' if self.context['mode'] == 'detail' else
                                              '检查候选，准备切换物镜 →') if holding else '手动抓拍／重拍 →')
                 if self.candidates and self.context['mode'] == 'explore' and not self.ignored_candidates:
@@ -254,6 +302,11 @@ class CameraWindow:
             entry = queue_snapshot(self.inbox, sample[0], context, metadata)
             self.pending_path = entry['path']
             self.captured = True
+            recorder = self.log('capture', path=entry['path'], automatic=automatic, context=context, metadata=metadata,
+                                stable_for=self.gate.seconds if automatic else None,
+                                view=view_metrics(self.gate.anchor, self.attempt_view))
+            if recorder is not None:
+                recorder.frame(sample[0], 'capture_%s' % ('auto' if automatic else 'manual'), path=entry['path'])
             self.app.project.data['live_camera'] = dict(self.camera.config)
             self.app.checkpoint_queue()
             self.app.log_run('已拍照：' + entry['path'] + '；等待现有采集流程导入和识别。')
@@ -293,6 +346,8 @@ class CameraWindow:
             if state == 'centred':
                 text += '。' + ('可以记录位置，然后手动切到 %s。' % self.detail if self.centering == 'target' else '可以继续探索。')
         self.feedback(color, text)
+        if self.app.debug_recorder() is not None:
+            self.debug_view(frame, thumbnail(frame))
         self.primary.configure(state='normal' if self.confirmed.get() and state == 'centred' else 'disabled')
         if stamp != self.last_stamp:
             first = self.pane.image is None
@@ -320,6 +375,8 @@ class CameraWindow:
             note='relative image pixels of the photographed map; not stage coordinates', recorded=_time.strftime('%Y-%m-%dT%H:%M:%S'))
         self.app.project.save()
         self.app.log_run('已记录居中位置（图片相对坐标）：偏差约 %.0f px。' % self.nav.guidance['distance'])
+        self.log('return_position_recorded', saved=self.app.project.data['return_live'], guidance=self.nav.guidance,
+                 position=position)
 
     def primary_action(self):
         if self.centering:
@@ -354,6 +411,12 @@ class CameraWindow:
         if self.nav is not None:
             self.nav.map_changed()
         self.receipt_record = self.app.project.image(imported['image_id'])
+        recorder = self.log('capture_result', path=entry['path'], image_id=imported['image_id'],
+                            candidates=imported['detection']['candidates'], observation=imported.get('map_observation'),
+                            map_warning=self.receipt_record.get('map_warning'),
+                            analysis_error=self.receipt_record.get('capture_analysis_error'))
+        if recorder is not None:
+            recorder.snapshot('project_after_capture', self.app.project.data)
         self.observation = imported.get('map_observation')
         self.candidates = deepcopy(imported['detection']['candidates'])
         if self.receipt_record.get('capture_analysis_error'):
@@ -374,6 +437,7 @@ class CameraWindow:
     def capture_failed(self, entry, error):
         if not self.closed and self.pending_path == entry['path']:
             self.pending_path = None
+            self.log('capture_failed', path=entry['path'], error=str(error))
             self.capture_error = '抓拍处理未完成：' + str(error) + '。原图保留，请检查后手动重拍。'
             self.feedback('red', self.capture_error)
 
@@ -381,6 +445,9 @@ class CameraWindow:
         if self.closed:
             return
         self.closed = True
+        recorder = self.log('window_close', captured=self.captured)
+        if recorder is not None:
+            recorder.write_summary()
         if self.timer:
             self.window.after_cancel(self.timer)
         if self.camera:

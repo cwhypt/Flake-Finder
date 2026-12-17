@@ -214,6 +214,11 @@ class Workspace(MapWorkbench):
         ttk.Label(self.setup_box, textvariable=self.folder, wraplength=345).pack(fill='x')
         ttk.Checkbutton(self.setup_box, text='启动时也导入文件夹中已有照片',
                         variable=self.include_old).pack(anchor='w')
+        row = ttk.Frame(self.setup_box)
+        row.pack(fill='x', pady=(6, 0))
+        ttk.Checkbutton(row, text='调试模式（尽量多存实时画面与日志，用于调算法）',
+                        variable=self.debug_var).pack(side='left')
+        ttk.Button(row, text='打开', width=5, command=self.open_debug_folder).pack(side='right')
         row = ttk.Frame(self.run_tab)
         row.pack(fill='x', pady=(0, 6))
         self.begin_button = ttk.Button(row, text='开始采集', style='Accent.TButton', command=self.begin_capture)
