@@ -508,6 +508,25 @@ class Workspace(MapWorkbench):
         except (ValueError, OSError) as exc:
             messagebox.showerror('实时相机', str(exc))
 
+    def begin_centering(self, kind='target', detail='50x'):
+        """Alignment-only live view at the exploration objective; it never photographs or queues anything."""
+        from tkinter import messagebox
+        from .cameraui import CameraWindow
+        if self.busy or self.project is None or self.project.data.get('simulation'):
+            return
+        if self.camera_window is not None and not self.camera_window.closed:
+            self.camera_window.window.lift()
+            return self.camera_window
+        try:
+            if not self.group.get().strip():
+                raise ValueError('请先填写样品名称')
+            if kind == 'target' and not self.active_target:
+                raise ValueError('请先选择要看的 flake')
+            self.camera_window = CameraWindow(self, centering=kind, detail=detail)
+            return self.camera_window
+        except (ValueError, OSError) as exc:
+            messagebox.showerror('实时对位', str(exc))
+
     def begin_folder_capture(self):
         """Secondary entry for cameras controlled by external software."""
         if self.busy:

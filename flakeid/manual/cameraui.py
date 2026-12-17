@@ -8,6 +8,8 @@ import cv2
 
 from .camera import DEFAULT_CAMERA, LiveCamera, queue_snapshot
 from .livefeedback import COLORS, StabilityGate, receipt, same_view, thumbnail
+from .livenavui import NavigationPanel
+from .liveposition import view_centre
 from .reviewui import PhotoPane
 
 
@@ -18,9 +20,18 @@ MODES = {'2560 × 1920 · MJPEG · 30 fps': (2560, 1920, 30, 'MJPG'),
 
 
 class CameraWindow:
-    def __init__(self, app):
+    def __init__(self, app, centering=None, detail='50x'):
+        """centering: None for the capture window; 'target' (centre the flake before the next objective) or 'return'
+        (back to the recorded view) for the alignment-only window, which never photographs."""
         self.app, self.project = app, app.project
-        self.context = deepcopy(app.context())
+        self.centering, self.detail = centering, detail
+        self.nav = None
+        if centering:
+            lens = app.explore_lens.get()
+            self.context = dict(sample_group=app.group.get().strip(), objective=lens, exploration_objective=lens,
+                                target_id=None, mode='explore')
+        else:
+            self.context = deepcopy(app.context())
         self.inbox = app.inbox
         self.camera, self.timer, self.closed = None, None, False
         self.last_stamp = None
@@ -36,7 +47,7 @@ class CameraWindow:
         self.ignored_candidates = False
         self.gate = StabilityGate()
         self.window = tk.Toplevel(app.root)
-        self.window.title('实时相机 · ' + self.context['objective'])
+        self.window.title(('实时对位 · ' if centering else '实时相机 · ') + self.context['objective'])
         self.window.geometry('1100x820')
         self.window.minsize(800, 620)
         self.window.transient(app.root)
@@ -44,15 +55,27 @@ class CameraWindow:
         self.window.bind('<Escape>', lambda e: self.close())
         target = next((c['name'] for c in self.project.data['candidates']
                        if c['id'] == self.context['target_id']), None)
-        ttk.Label(self.window, text='实时取景 · %s · %s' % (self.context['objective'], target or '低倍率探索'),
-                  font=('Microsoft YaHei UI', 17, 'bold'), padding=12).pack(fill='x')
-        ttk.Label(self.window, text=('保持当前 flake 位置，手动调 Z 对焦。' if target else
-                                   '手动移动 XY 找视野，调 Z 对焦；相邻照片保留重叠。') +
-                  '\n确认物镜后，画面稳定将自动抓拍。红框请停留检查，绿框可移动；黄色候选请先检查再切物镜。',
-                  padding=(12, 0, 12, 8)).pack(fill='x')
+        if centering:
+            active = next((c['name'] for c in self.project.data['candidates'] if c['id'] == app.active_target), None)
+            ttk.Label(self.window, text=('把 %s 移到画面中心 · %s' % (active or '目标', self.context['objective'])
+                                         if centering == 'target' else '回到记录的原位 · ' + self.context['objective']),
+                      font=('Microsoft YaHei UI', 17, 'bold'), padding=12).pack(fill='x')
+            ttk.Label(self.window, text='只做对位，不拍照。手动移动 XY，让绿色提示出现；位置由已拍照片的重叠推算，不是载物台读数。',
+                      padding=(12, 0, 12, 8)).pack(fill='x')
+        else:
+            ttk.Label(self.window, text='实时取景 · %s · %s' % (self.context['objective'], target or '低倍率探索'),
+                      font=('Microsoft YaHei UI', 17, 'bold'), padding=12).pack(fill='x')
+            ttk.Label(self.window, text=('保持当前 flake 位置，手动调 Z 对焦。' if target else
+                                       '手动移动 XY 找视野，调 Z 对焦；相邻照片保留重叠。') +
+                      '\n确认物镜后，画面稳定将自动抓拍。红框请停留检查，绿框可移动；黄色候选请先检查再切物镜。',
+                      padding=(12, 0, 12, 8)).pack(fill='x')
         # Reserve the decision controls before giving remaining space to the live image.
         self.controls = ttk.Frame(self.window)
         self.controls.pack(side='bottom', fill='x')
+        if centering or self.context['mode'] == 'explore':
+            self.nav = NavigationPanel(self.window, app, self.context['objective'], goal_kind=centering or 'auto',
+                                       detail=detail)
+            self.nav.pack(side='right', fill='y', padx=(0, 8))
         self.border = tk.Frame(self.window, highlightthickness=5, highlightbackground=COLORS['red'])
         self.border.pack(fill='both', expand=True, padx=12)
         self.pane = PhotoPane(self.border)
@@ -64,9 +87,10 @@ class CameraWindow:
         self.confirmed = tk.BooleanVar(value=False)
         ttk.Checkbutton(self.controls, text='我已手动切到 %s，并检查照明和对焦' % self.context['objective'],
                         variable=self.confirmed).pack(anchor='w', padx=12)
-        self.auto_capture = tk.BooleanVar(value=True)
-        ttk.Checkbutton(self.controls, text='画面稳定约 1.2 秒后自动抓拍（保留手动重拍）',
-                        variable=self.auto_capture).pack(anchor='w', padx=12)
+        self.auto_capture = tk.BooleanVar(value=not centering)
+        if not centering:
+            ttk.Checkbutton(self.controls, text='画面稳定约 1.2 秒后自动抓拍（保留手动重拍）',
+                            variable=self.auto_capture).pack(anchor='w', padx=12)
         self.settings = ttk.Frame(self.controls, padding=12)
         config = dict(DEFAULT_CAMERA, **self.project.data.get('live_camera', {}))
         self.index = tk.StringVar(value=str(config['index']))
@@ -84,7 +108,8 @@ class CameraWindow:
         ttk.Button(footer, text='重试连接', command=self.restart).pack(side='left', padx=8)
         ttk.Button(footer, text='相机设置…', command=self.toggle_settings).pack(side='left')
         self.skip_button = ttk.Button(self.controls, text='暂不选目标，继续取景／手动居中', command=self.skip_candidates)
-        self.primary = ttk.Button(footer, text='手动抓拍／重拍 →', style='Accent.TButton',
+        self.primary = ttk.Button(footer, text=('已居中，记录位置 →' if centering == 'target' else '已回到原位 →')
+                                  if centering else '手动抓拍／重拍 →', style='Accent.TButton',
                                   command=self.primary_action, state='disabled')
         self.primary.pack(side='right')
         self.window.grab_set()
@@ -132,15 +157,22 @@ class CameraWindow:
         self.timer = None
         if self.closed:
             return
-        if self.app.project is None or self.app.project.path != self.project.path or not self.app.running or self.app.paused:
+        if self.app.project is None or self.app.project.path != self.project.path or (
+                not self.centering and (not self.app.running or self.app.paused)):
             self.close()
             return
         try:
             sample = self.camera.latest()
+            if self.centering:
+                self.centering_step(sample)
+                self.timer = self.window.after(100, self.poll)
+                return
             self.primary.configure(state='normal' if sample is not None and self.confirmed.get()
                                    and not self.app.busy and not self.pending_path else 'disabled')
             if sample is not None:
                 frame, stamp = sample
+                if self.nav is not None and self.confirmed.get():
+                    self.nav.feed(frame)
                 current = thumbnail(frame)
                 stable = self.gate.observe(current, time.monotonic())
                 unchanged = same_view(self.shot_view, current)
@@ -181,6 +213,8 @@ class CameraWindow:
                     fitted = self.view_size is not None and abs(self.pane.scale - min(
                         max(200, self.view_size[0]) / frame.shape[1],
                         max(200, self.view_size[1]) / frame.shape[0], 1)) < .001
+                    if self.nav is not None:
+                        boxes = boxes + self.nav.refresh(frame.shape)
                     self.pane.load(frame, 'live', '实时画面 · 方框为待检查候选，十字为视野中心 · 右键拖动',
                                    boxes=boxes, seed=(frame.shape[1] / 2, frame.shape[0] / 2))
                     if first or fitted and size != self.view_size:
@@ -199,7 +233,7 @@ class CameraWindow:
         self.timer = self.window.after(100, self.poll)
 
     def capture(self, automatic=False):
-        if self.closed or self.pending_path or not self.confirmed.get() or self.app.busy or not self.camera:
+        if self.centering or self.closed or self.pending_path or not self.confirmed.get() or self.app.busy or not self.camera:
             return
         try:
             if self.app.project.path != self.project.path or self.app.inbox is not self.inbox:
@@ -240,7 +274,63 @@ class CameraWindow:
         return self.receipt_record is not None and (self.context['mode'] == 'detail' or
                                                     bool(self.candidates) and not self.ignored_candidates)
 
+    def centering_step(self, sample):
+        """Alignment-only live view: locate against the map, show the offset, never write a photo."""
+        if sample is None:
+            self.feedback('red', '正在等待新的相机画面…可以取消或重试连接。')
+            self.primary.configure(state='disabled')
+            return
+        frame, stamp = sample
+        if self.confirmed.get():
+            self.nav.feed(frame)
+        boxes = self.nav.refresh(frame.shape)
+        state = self.nav.guidance['state']
+        text = self.nav.text.get()
+        if not self.confirmed.get():
+            color, text = 'red', '请先确认实际物镜、照明和对焦，再开始定位。'
+        else:
+            color = {'centred': 'green', 'move': 'yellow'}.get(state, 'red')
+            if state == 'centred':
+                text += '。' + ('可以记录位置，然后手动切到 %s。' % self.detail if self.centering == 'target' else '可以继续探索。')
+        self.feedback(color, text)
+        self.primary.configure(state='normal' if self.confirmed.get() and state == 'centred' else 'disabled')
+        if stamp != self.last_stamp:
+            first = self.pane.image is None
+            size = self.pane.canvas.winfo_width(), self.pane.canvas.winfo_height()
+            fitted = self.view_size is not None and abs(self.pane.scale - min(
+                max(200, self.view_size[0]) / frame.shape[1],
+                max(200, self.view_size[1]) / frame.shape[0], 1)) < .001
+            self.pane.load(frame, 'live', '实时画面 · 青色方框 = 目标，粉色方框 = 记录的原位', boxes=boxes,
+                           seed=(frame.shape[1] / 2, frame.shape[0] / 2))
+            if first or fitted and size != self.view_size:
+                self.pane.fit()
+            self.view_size = size
+            self.last_stamp = stamp
+
+    def record_position(self):
+        position = self.nav.position
+        if position is None or position.get('status') != 'located' or self.nav.guidance['state'] != 'centred':
+            raise ValueError('画面尚未定位或未居中')
+        centre = view_centre(position)
+        import time as _time
+        self.app.project.data['return_live'] = dict(
+            sample_group=self.context['sample_group'], objective=self.context['objective'],
+            component_id=position['component_id'], xy_px=[float(centre[0]), float(centre[1])],
+            target_id=self.app.active_target, offset_px=float(self.nav.guidance['distance']),
+            note='relative image pixels of the photographed map; not stage coordinates', recorded=_time.strftime('%Y-%m-%dT%H:%M:%S'))
+        self.app.project.save()
+        self.app.log_run('已记录居中位置（图片相对坐标）：偏差约 %.0f px。' % self.nav.guidance['distance'])
+
     def primary_action(self):
+        if self.centering:
+            if self.centering == 'target':
+                try:
+                    self.record_position()
+                except (ValueError, OSError) as exc:
+                    self.feedback('red', '未记录：' + str(exc))
+                    return
+            self.close()
+            return
         if self.holding():
             self.close()
         else:
@@ -261,6 +351,8 @@ class CameraWindow:
             self.capture_error = '相同照片已存在，原照片的倍率和归属保持不变。请检查当前视野后手动重拍。'
             self.feedback('red', self.capture_error)
             return
+        if self.nav is not None:
+            self.nav.map_changed()
         self.receipt_record = self.app.project.image(imported['image_id'])
         self.observation = imported.get('map_observation')
         self.candidates = deepcopy(imported['detection']['candidates'])
@@ -293,9 +385,11 @@ class CameraWindow:
             self.window.after_cancel(self.timer)
         if self.camera:
             self.camera.close()
+        if self.nav is not None:
+            self.nav.close()
         self.window.grab_release()
         self.window.destroy()
         if getattr(self.app, 'camera_window', None) is self:
             self.app.camera_window = None
-        if not self.captured and self.app.project is self.project and self.app.running:
+        if not self.centering and not self.captured and self.app.project is self.project and self.app.running:
             self.app.pause_run()

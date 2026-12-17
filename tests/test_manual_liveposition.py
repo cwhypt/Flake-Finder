@@ -1,0 +1,88 @@
+from pathlib import Path
+import tempfile
+import unittest
+
+import cv2
+import numpy as np
+
+from flakeid.manual.config import Settings
+from flakeid.manual.images import write_image
+from flakeid.manual.liveposition import (LivePositioner, centering_tolerance_px, guidance, map_items, render_map,
+                                         to_frame_px, view_centre)
+from flakeid.manual.localmap import Locator, state
+from flakeid.manual.project import Project
+from test_manual import TEST_TMP, texture
+
+
+class LivePositionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=TEST_TMP)
+        self.root = Path(self.temp.name)
+        self.project = Project.create(self.root / 'live.json')
+        self.source = texture()
+        locator = Locator()
+        for name, x in (('a', 0), ('b', 300)):
+            path = self.root / (name + '.png')
+            write_image(path, self.source[:500, x:x + 600])
+            record = self.project.add_image(path, Settings(objective='10x'))
+            record['sample_group'] = 'A'
+            locator.locate(self.project, record['id'])
+        self.before = repr(self.project.data)
+        self.live = LivePositioner(self.project, 'A', '10x')
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_frame_is_located_in_map_pixels_without_touching_the_project(self):
+        position = self.live.locate(self.source[:500, 150:750])
+        self.assertEqual(position['status'], 'located')
+        np.testing.assert_allclose(position['xy_px'], [150, 0], atol=2)
+        self.assertEqual(repr(self.project.data), self.before)
+
+    def test_lower_resolution_frame_is_scaled_to_the_reference_size(self):
+        frame = cv2.resize(self.source[:500, 150:750], (300, 250), interpolation=cv2.INTER_AREA)
+        position = self.live.locate(frame)
+        self.assertEqual(position['status'], 'located')
+        np.testing.assert_allclose(position['xy_px'], [150, 0], atol=3)
+        np.testing.assert_allclose(to_frame_px(position, [450, 250]), [150, 125], atol=2)
+
+    def test_unrelated_or_featureless_frames_are_lost_not_guessed(self):
+        flat = np.full((500, 600, 3), 150, np.uint8)
+        other = texture(seed=99)[:500, :600]
+        for frame in (flat, other):
+            self.assertEqual(self.live.locate(frame)['status'], 'lost')
+        self.live.refs = []
+        self.assertEqual(self.live.locate(flat)['status'], 'lost')
+
+    def test_other_objective_photos_are_not_references(self):
+        self.assertEqual(len(LivePositioner(self.project, 'A', '50x').refs), 0)
+        self.assertEqual(len(LivePositioner(self.project, 'B', '10x').refs), 0)
+
+    def test_guidance_directions_centre_and_other_map(self):
+        position = self.live.locate(self.source[:500, 150:750])
+        centre = view_centre(position)
+        goal = lambda dx, dy: dict(component_id=position['component_id'], xy_px=[centre[0] + dx, centre[1] + dy])
+        tolerance = centering_tolerance_px(600, '10x', '50x')
+        self.assertAlmostEqual(tolerance, 24.0)
+        result = guidance(position, goal(100, -60), tolerance, pixel_um=2.0)
+        self.assertEqual(result['state'], 'move')
+        self.assertIn('右', result['text'])
+        self.assertIn('上', result['text'])
+        self.assertIn('µm', result['text'])
+        self.assertEqual(guidance(position, goal(-80, 70), tolerance)['text'].count('左'), 1)
+        self.assertEqual(guidance(position, goal(5, 5), tolerance)['state'], 'centred')
+        self.assertFalse(guidance(position, goal(900, 0), tolerance)['inside_view'])
+        self.assertEqual(guidance(position, dict(component_id='other', xy_px=[0, 0]), tolerance)['state'], 'other_map')
+        self.assertEqual(guidance(dict(status='lost', reason='x'), goal(0, 0), tolerance)['state'], 'lost')
+
+    def test_map_thumbnail_geometry(self):
+        component = next(iter(state(self.project)['nodes'].values()))['component_id']
+        rendered = render_map(map_items(self.project, component), max_side=300)
+        self.assertEqual(rendered['image'].shape[:2], (int(np.ceil(500 * rendered['scale'])), 300))
+        self.assertAlmostEqual(rendered['scale'], 300 / 900.)
+        from flakeid.manual.liveposition import to_thumbnail
+        np.testing.assert_allclose(to_thumbnail(rendered, [450, 250]), [150, 83.3], atol=.1)
+
+
+if __name__ == '__main__':
+    unittest.main()

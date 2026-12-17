@@ -323,7 +323,15 @@ class GuidedSession:
         self.hint.set('保持载物台在当前 flake，检查目标已居中。手动切换到 %s，先按下面按钮确认，再对焦、拍照。\n'
                       '软件不能检测或转动物镜；确认前请不要保存新倍率的照片。' % self.objective)
         ttk.Label(self.body, text=self.objective, font=('Segoe UI', 64, 'bold'), anchor='center').pack(fill='both', expand=True)
+        if self.can_live() and self.app.project.data.get('local_map', {}).get('nodes'):
+            self.button('实时居中到目标，并记录位置…', lambda: self.align('target'))
         self.action('我已切换到 %s →' % self.objective, self.confirm_lens)
+
+    def align(self, kind):
+        """Optional live helper: centre the flake at low magnification (or come back to the recorded view)."""
+        self.external(lambda: self.app.begin_centering(kind, self.objective))
+        if kind == 'target' and self.app.project.data.get('return_live'):
+            self.notice.set('已记录居中位置（图片相对坐标）。现在手动切到 %s，不要移动载物台。' % self.objective)
 
     def confirm_lens(self):
         self.app.capture_lens.set(self.objective)
@@ -433,6 +441,8 @@ class GuidedSession:
     def return_low(self):
         self.hint.set('当前 flake 的倍率照片已拍。手动切回 %s，再继续移动到相邻视野。\n'
                       '接下来会返回低倍率照片；相邻照片应留有重叠，供图片定位使用。' % self.app.explore_lens.get())
+        if self.can_live() and self.app.project.data.get('return_live'):
+            self.button('实时对准原位…', lambda: self.align('return'))
         self.action('我已切回 %s，继续探索 →' % self.app.explore_lens.get(), self.restore_low)
 
     def restore_low(self):

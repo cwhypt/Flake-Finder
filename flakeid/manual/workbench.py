@@ -374,6 +374,7 @@ class Workbench(Desktop):
         self.active_target = self.run_target_ids[self.flake_choice.current()]
         self.project.data['active_capture_target'] = self.active_target
         self.project.data.pop('return_view', None)           # picked outside the guided flow: no saved view to return to
+        self.project.data.pop('return_live', None)
         self.project.save()
         target = next(c for c in self.project.data['candidates'] if c['id'] == self.active_target)
         record = self.project.image(target['image_id'])
@@ -389,6 +390,7 @@ class Workbench(Desktop):
         if self.project:
             self.project.data.pop('active_capture_target', None)
             self.project.data.pop('return_view', None)
+            self.project.data.pop('return_live', None)
             self.project.save()
         self.capture_lens.set(self.explore_lens.get())
         self.log_run('Explore next field. Pending detail photos retain their earlier target.')
@@ -459,6 +461,7 @@ class Workbench(Desktop):
             self.active_target = target['id']
             self.project.data['active_capture_target'] = self.active_target
             self.project.data.pop('return_view', None)
+            self.project.data.pop('return_live', None)
             self.project.save()
             self.refresh_regions()
             self.refresh_choices()
