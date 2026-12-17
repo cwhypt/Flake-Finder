@@ -113,7 +113,7 @@ def _centre_is_substrate(lin, sub, win=90):
     return bool(float(np.abs(tc / np.maximum(subf, 1.0) - 1.0).max()) < SEED_SUB_TOL or _hue_match(tc, subf)), subf
 
 
-def _flakes_near_centre(lin, subf, min_um2, n_max=3):
+def _flakes_near_centre(lin, subf, min_um2, n_max=3, pixel_um=None):
     """The flakes (colour more than SEED_FLAKE_TOL from the substrate, at least min_um2) nearest the frame centre:
     masks at 1/SEED_DS scale, nearest first."""
     h, w = lin.shape[:2]
@@ -122,7 +122,7 @@ def _flakes_near_centre(lin, subf, min_um2, n_max=3):
     fg = (np.abs(small / np.maximum(subf, 1.0) - 1.0).max(axis=2) > SEED_FLAKE_TOL).astype(np.uint8)
     fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     n, lab, st, _ = cv2.connectedComponentsWithStats(fg, connectivity=8)
-    a_um2 = (float(np.sqrt(abs(np.linalg.det(_M100())))) * k) ** 2
+    a_um2 = ((float(np.sqrt(abs(np.linalg.det(_M100())))) if pixel_um is None else float(pixel_um)) * k) ** 2
     yy, xx = np.mgrid[0:lab.shape[0], 0:lab.shape[1]]
     d0 = np.hypot(yy - h / 2 / k, xx - w / 2 / k)
     # (a region of the substrate's own hue, a little brighter, is substrate: _hue_match)
@@ -153,7 +153,7 @@ def _terrace_at(lin, tc, cy, cx, win=90):
     return r, rf, (T.astype(bool) | ((bl > 0) & ~np.isin(bl, edge))).astype(np.uint8)
 
 
-def analyse(lin, substrate=None, expect=None):
+def analyse(lin, substrate=None, expect=None, pixel_um=None):
     """Boosted renderings of one 100x frame and the debris on its centre terrace.
 
     lin: linear RGB (dark subtracted, flat corrected).  Returns (colour8 RGB, signgray, regions): colour8 = each
@@ -166,8 +166,11 @@ def analyse(lin, substrate=None, expect=None):
     that fits best is taken (size, then colour: the 100x contrast is ~0.75 x the 10x one, then distance from the
     centre).  An off-centre shot otherwise made a terrace of the substrate or of a neighbour, and the screen judged
     that instead of the flake (2026-10-14: 214 of 1574 frames had bare substrate at the centre).  regions["seed"]:
-    where the terrace was taken; found = False: no flake that fits is in the frame (the 100x shot missed it)."""
-    px_um = float(np.sqrt(abs(np.linalg.det(_M100()))))
+    where the terrace was taken; found = False: no flake that fits is in the frame (the 100x shot missed it).
+    pixel_um optionally supplies a measured scale for another objective; None preserves the original 100x matrix."""
+    px_um = float(np.sqrt(abs(np.linalg.det(_M100())))) if pixel_um is None else float(pixel_um)
+    if not np.isfinite(px_um) or px_um <= 0:
+        raise ValueError('pixel_um must be finite and positive')
     a_px = px_um ** 2
     h, w = lin.shape[:2]
     win = 90
@@ -210,7 +213,8 @@ def analyse(lin, substrate=None, expect=None):
         k = SEED_DS
         min_a = max(SEED_MIN_UM2, SEED_AREA_LO * exp_a) if exp_a else SEED_MIN_UM2
         loose = None                                # the best one whose colour fits, whatever its size
-        for comp in _flakes_near_centre(lin, subf, min_a):
+        nearby = _flakes_near_centre(lin, subf, min_a) if pixel_um is None else _flakes_near_centre(lin, subf, min_a, pixel_um=pixel_um)
+        for comp in nearby:
             m = cv2.erode(comp, np.ones((3, 3), np.uint8))
             for _ in range(3):                      # the flake's terraces, largest interior first
                 if m.sum() * (px_um * k) ** 2 < SEED_MIN_UM2:

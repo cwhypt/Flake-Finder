@@ -28,6 +28,8 @@ class WorkspaceTests(unittest.TestCase):
         self.folder = Path(self.temp.name)
 
     def tearDown(self):
+        for callback in self.root.tk.call('after', 'info'):
+            self.root.after_cancel(callback)
         self.root.destroy()
         self.temp.cleanup()
 
@@ -139,6 +141,46 @@ class WorkspaceTests(unittest.TestCase):
         app.tabs.select(app.run_tab)
         self.root.update()
         self.assertFalse(app.files.winfo_ismapped())
+
+    def test_reanalysis_keeps_zero_rhombo_result_and_blob_toggle_is_only_a_view(self):
+        from flakeid.manual.screening import set_sample_info
+        project, record = self.project()
+        app = self.app
+        set_sample_info(project, 'wafer A', 'graphite', 285)
+        app.entries['pixel_um'].set('.5')
+        app.work = lambda fn, kind: app.handle_result(kind, fn())
+        with patch('flakeid.manual.screening.screen', return_value=dict(candidates=[], warnings=[], n_targets=0)):
+            app.analyze_photo()
+        saved = Project.load(project.path).image(record['id'])
+        self.assertEqual(saved['analysis_summary']['mode'], 'rhombo')
+        self.assertEqual(app.proposal_rows, [])
+        app.blobs_only.set(True)
+        app.switch_candidates()
+        self.assertGreater(len(app.proposal_rows), 0)
+        app.proposals.selection_set('0')
+        app.keep_proposal()
+        self.assertEqual(Project.load(project.path).image(record['id'])['detection_proposals'], [])
+        app.blobs_only.set(False)
+        app.switch_candidates()
+        self.assertEqual(app.proposal_rows, [])
+
+    def test_calibration_dialog_saves_real_objective_and_restores_pause(self):
+        from flakeid.manual.calibrationui import Calibration
+        self.project()
+        app = self.app
+        self.assertNotIn('100x', app.capture_lens.cget('values'))
+        dialog = Calibration(app)
+        self.assertTrue(app.paused)
+        dialog.points = [(10, 20), (110, 20)]
+        dialog.length.set('50')
+        dialog.calculate()
+        dialog.apply()
+        self.assertFalse(app.paused)
+        self.assertEqual(app.get_settings().pixel_um, .5)
+        stored = Project.load(app.project.path).data['objective_calibrations']['10x']
+        self.assertEqual(stored['source']['method'], 'known_length_line')
+        self.assertEqual((stored['width'], stored['height']), (240, 180))
+        self.assertEqual(stored['pixel_um'], .5)
 
 
 if __name__ == '__main__':

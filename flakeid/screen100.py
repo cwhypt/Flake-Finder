@@ -492,12 +492,16 @@ def clean_score(T, reg, flab, defects, px_um, lines=()):
                 poly=_polys(best, min_area=4.0))
 
 
-def features(lin, material, oxide_nm, t_nm, substrate=None, expect=None):
+def features(lin, material, oxide_nm, t_nm, substrate=None, expect=None, pixel_um=None, model_features=True):
     """Screening features of one 100x frame (linear RGB, optics pattern divided out); also the fine-terrace /
-    wrinkle outlines for the viewer and designer.  substrate, expect: hundred.analyse (off-centre flakes)."""
-    px_um = float(np.sqrt(abs(np.linalg.det(_M100()))))
+    wrinkle outlines for the viewer and designer.  substrate, expect: hundred.analyse (off-centre flakes).
+    pixel_um overrides the original objective scale. model_features=False omits the RAW-camera thickness
+    sensitivity/fine-terrace model; the default retains the original microscope behaviour."""
+    px_um = float(np.sqrt(abs(np.linalg.det(_M100())))) if pixel_um is None else float(pixel_um)
+    if not np.isfinite(px_um) or px_um <= 0:
+        raise ValueError('pixel_um must be finite and positive')
     h, w = lin.shape[:2]
-    c8, sg, reg = analyse(lin, substrate, expect)
+    c8, sg, reg = analyse(lin, substrate, expect) if pixel_um is None else analyse(lin, substrate, expect, pixel_um=pixel_um)
     tc = np.asarray(reg["terrace_rgb"], np.float32)          # the colour analyse took the terrace from (its seed)
     rf = _flatten(cv2.GaussianBlur(lin / np.maximum(tc, 1.0), (0, 0), 1.0))
     T = np.zeros((h, w), np.uint8)
@@ -531,20 +535,22 @@ def features(lin, material, oxide_nm, t_nm, substrate=None, expect=None):
     f["bubble_per_1000"] = nb / ta * 1000
     f["bubble_frac"] = fb
     extra["bubbles"] = _polys(bmask, min_area=2.0)
-    g = sensitivity(material, oxide_nm, t_nm)
-    dt, orth, flab, fregs = fine_terraces(rf, T, g, px_um)
-    f["g_norm"] = float(np.linalg.norm(g))
-    f["dt_iqr"] = float(np.subtract(*np.percentile(dt[inside], [75, 25])))
-    f["dt_p95"] = float(np.percentile(np.abs(dt[inside]), 95))
-    f["orth_p90"] = float(np.percentile(orth[inside], 90))
-    f["fine_n"] = len(fregs)
-    f["fine_frac"] = float((flab > 0).sum() * a_px / ta)
-    extra["fine"] = [dict(r, poly=_polys(flab == i + 1, min_area=4.0)) for i, r in enumerate(fregs)]
+    flab, dt = None, None
+    if model_features:
+        g = sensitivity(material, oxide_nm, t_nm)
+        dt, orth, flab, fregs = fine_terraces(rf, T, g, px_um)
+        f["g_norm"] = float(np.linalg.norm(g))
+        f["dt_iqr"] = float(np.subtract(*np.percentile(dt[inside], [75, 25])))
+        f["dt_p95"] = float(np.percentile(np.abs(dt[inside]), 95))
+        f["orth_p90"] = float(np.percentile(orth[inside], 90))
+        f["fine_n"] = len(fregs)
+        f["fine_frac"] = float((flab > 0).sum() * a_px / ta)
+        extra["fine"] = [dict(r, poly=_polys(flab == i + 1, min_area=4.0)) for i, r in enumerate(fregs)]
     if material == "graphite":                  # (validated on graphite only; on hBN it also finds terrace steps)
         wf, extra["wrinkles"] = wrinkle_lines(lin, T, c8, px_um)   # polylines (original pixels)
         f.update(wf)
     smask = None
-    if material == "hbn":                       # faint step edges (one layer and up), below the pixel noise
+    if material == "hbn" and model_features:    # faint step edges (one layer and up), below the pixel noise
         smask, extra["step_lines"] = step_edges(rf, T, px_um)
         f["step_n"] = len(extra["step_lines"])
         f["step_len_density"] = float(sum(s["len_um"] for s in extra["step_lines"]) / ta * 1000)

@@ -148,6 +148,11 @@ class Desktop(Window):
         settings = self.get_settings()
         self.settings = settings
         state = self.project.image(self.current_id) if self.project and self.current_id else self.local_state(self.current_path)
+        if state.get('settings') != asdict(settings) or state.get('sample_group', state.get('source_group', '')) != self.group.get().strip() or any(state.get(key, []) != value for key, value in (
+                ('substrate_rois', self.substrate_rois), ('exclude_rois', self.exclude_rois))):
+            for key in ('detail_analysis', 'detail_warning', 'screening_summary', 'screening_warning',
+                        'detection_proposals', 'blob_proposals', 'analysis_summary'):
+                state.pop(key, None)
         old_group = state.get('sample_group', state.get('source_group', ''))
         if self.project and old_group != self.group.get().strip():
             for link in self.project.data['links']:
@@ -248,6 +253,8 @@ class Desktop(Window):
                             if values['objective'] != settings.objective:
                                 values['pixel_um'] = None
                         record = project.add_image(photo, Settings(**values))
+                        from .calibration import calibrated_settings
+                        record['settings'] = asdict(calibrated_settings(project, Settings(**values), record['width'], record['height']))
                         if 'sample_group' not in record:
                             record['sample_group'] = group
                         ids.append(record['id'])

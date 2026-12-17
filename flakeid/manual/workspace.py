@@ -174,11 +174,19 @@ class Workspace(MapWorkbench):
         lens_row = ttk.Frame(self.run_tab)
         lens_row.pack(fill='x', pady=(0, 8))
         ttk.Label(lens_row, text='实际拍摄倍率').pack(side='left')
-        self.capture_lens = ttk.Combobox(lens_row, values=['5x', '10x', '20x', '50x', '100x'], width=8, state='readonly')
+        self.capture_lens = ttk.Combobox(lens_row, values=['5x', '10x', '20x', '50x'], width=8, state='readonly')
         self.capture_lens.set('10x')
         self.capture_lens.pack(side='right')
         self.capture_lens.bind('<<ComboboxSelected>>', lambda event: self.update_run_state())
         self.capture_lens.bind('<MouseWheel>', lambda event: 'break')
+        self.calibration_button = ttk.Button(self.run_tab, text='标定当前照片的物镜 / µm·px⁻¹…', command=self.open_calibration)
+        self.calibration_button.pack(fill='x', pady=(0, 6))
+        self.analysis_label = tk.StringVar(value='识别模式：普通对比度候选')
+        ttk.Label(self.run_tab, textvariable=self.analysis_label, wraplength=335).pack(fill='x', pady=(0, 4))
+        self.blobs_only = tk.BooleanVar(value=False)
+        self.blobs_button = ttk.Checkbutton(self.run_tab, text='查看普通候选（保留 rhombo 排序结果）',
+                                            variable=self.blobs_only, command=self.switch_candidates)
+        self.blobs_button.pack(anchor='w', pady=(0, 6))
         candidates = self._section(self.run_tab, '1  找到感兴趣的 flake')
         self.candidate_section = candidates
         self.proposals.pack(in_=candidates, fill='x')
@@ -187,14 +195,14 @@ class Workspace(MapWorkbench):
         self.proposals.heading('#0', text='候选')
         self.proposals.heading('area', text='面积 / px')
         self.proposals.heading('contrast', text='对比度')
-        self.proposals.heading('layers', text='层数')
+        self.proposals.heading('layers', text='层数参考')
         self.proposals.heading('core', text='核心 µm²')
         self.candidate_hint = tk.StringVar(value='点击“识别候选”分析当前照片。')
         ttk.Label(candidates, textvariable=self.candidate_hint, wraplength=315).pack(fill='x', pady=3)
-        self.proposals.column('#0', width=95, minwidth=60)
-        self.proposals.column('area', width=65, minwidth=45)
-        self.proposals.column('contrast', width=60, minwidth=45)
-        self.proposals.column('layers', width=45, minwidth=35)
+        self.proposals.column('#0', width=75, minwidth=55)
+        self.proposals.column('area', width=60, minwidth=45)
+        self.proposals.column('contrast', width=55, minwidth=45)
+        self.proposals.column('layers', width=65, minwidth=60)
         self.proposals.column('core', width=65, minwidth=45)
         self.proposals.bind('<Double-Button-1>', self.inspect_proposal)
         self.proposals.bind('<<TreeviewSelect>>', lambda event: self.update_run_state(), add='+')
@@ -223,6 +231,12 @@ class Workspace(MapWorkbench):
         self.accept_button.pack(side='left', fill='x', expand=True)
         self.reject_button = ttk.Button(row, text='不属于', command=lambda: self.review_photo(False))
         self.reject_button.pack(side='left', padx=(4, 0))
+        self.detail_report_section = self._section(self.run_tab, '50× 详细分析')
+        self.detail_label = tk.StringVar(value='50× 照片可运行详细分析，结果与照片归属分别保存。')
+        self.detail_info = ttk.Label(self.detail_report_section, textvariable=self.detail_label, wraplength=315)
+        self.detail_info.pack(fill='x', pady=5)
+        self.detail_button = ttk.Button(self.detail_report_section, text='查看当前照片的 50× 分析', command=self.show_detail)
+        self.detail_button.pack(fill='x')
         self.return_button = ttk.Button(self.run_tab, text='3  拍完了，继续探索 →', command=self.continue_exploring)
         self.return_button.pack(fill='x')
         ttk.Button(self.run_tab, text='查看运行记录', command=self.show_log).pack(anchor='e', pady=(6, 0))
@@ -419,6 +433,47 @@ class Workspace(MapWorkbench):
         self.tabs.select(self.run_tab)
         self.preview()
 
+    def open_calibration(self):
+        if self.busy or not self.project or self.image is None:
+            return
+        from .calibrationui import Calibration
+        Calibration(self)
+
+    def switch_candidates(self):
+        if self.busy or not self.project or not self.current_id:
+            return
+        record = self.project.image(self.current_id)
+        # Display selection never overwrites the persisted ranking or its source IDs.
+        self.populate_proposals(record.get('blob_proposals', []) if self.blobs_only.get()
+                                else record.get('detection_proposals', []))
+        detection = self.latest_detection
+        if detection is not None:
+            self.show(detection.get('blob_overlay', self.image) if self.blobs_only.get() else detection['overlay'])
+
+    def show_detail(self):
+        if self.busy or not self.project or not self.current_id:
+            return
+        from tkinter import messagebox
+        record = self.project.image(self.current_id)
+        report = record.get('detail_analysis')
+        if not report:
+            messagebox.showinfo('50× 详细分析', record.get('detail_warning', '请选择 50× 照片，设置样品材料与像素标定，然后点击“识别候选”。'))
+            return
+        from ..hundred import overlay
+        self.show(overlay(self.image[..., ::-1], report['regions']))
+        popup = tk.Toplevel(self.root)
+        popup.title('50× 详细分析 · ' + record['name'])
+        popup.geometry('640x500')
+        text = tk.Text(popup, wrap='word', padx=12, pady=12)
+        text.pack(fill='both', expand=True)
+        verdict = report['verdict']
+        text.insert('end', '真实物镜：50×\n分析引擎：原版高倍率分析\n像素尺寸：%g µm/px\n找到台阶：%s\n最大 clean area：%.2f µm²\n层数参考：%s\n建议：%s（未经独立验证）\n\n' %
+                    (report['pixel_um'], '是' if report['found'] else '否', report['clean_um2'],
+                     '未标定' if verdict['layers'] is None else '%.1f' % verdict['layers'], verdict['tier']))
+        text.insert('end', '\n'.join(report['warnings']))
+        text.configure(state='disabled')
+        ttk.Button(popup, text='关闭', command=popup.destroy).pack(pady=8)
+
     def fit_view(self):
         if hasattr(self, 'display_image') and self.image is not None and not self.busy:
             self.show(self.display_image)
@@ -446,6 +501,7 @@ class Workspace(MapWorkbench):
     def select(self, event=None):
         super().select(event)
         if getattr(self, 'ui_ready', False) and self.image is not None:
+            self.blobs_only.set(False)
             self.status.set('滚轮缩放，右键拖动；点击“识别候选”寻找 flake。区域标注位于高级工具。')
             self.update_run_state()
 
@@ -489,6 +545,7 @@ class Workspace(MapWorkbench):
                         self.map_targets.item(item, values=('暂无',))
             elif kind == 'preview':
                 self.status.set('找到 %d 个候选。点击候选查看，保留后在当前位置切换物镜拍照。' % len(result['candidates']))
+                self.blobs_only.set(False)
             self.update_run_state()
         return handled
 
@@ -528,12 +585,33 @@ class Workspace(MapWorkbench):
         enabled(self.use_button, not self.busy and bool(self.run_target_ids))
         enabled(self.return_button, not self.busy and target is not None)
         association = self.project.image(self.current_id).get('flake_association', {}) if self.project and self.current_id else {}
+        record = self.project.image(self.current_id) if self.project and self.current_id else {}
+        summary = record.get('analysis_summary', {})
+        mode = summary.get('mode', 'contrast')
+        self.proposals.configure(displaycolumns=('area', 'contrast', 'layers', 'core') if mode == 'rhombo' and not self.blobs_only.get()
+                                 else ('area', 'contrast'))
+        warning = record.get('detail_warning') or record.get('screening_warning')
+        self.analysis_label.set('识别模式：' + {'rhombo': 'rhombo 排序', 'detail50': '50× 详细分析', 'contrast': '普通对比度候选'}.get(mode, mode)
+                                + ('\n回退原因：' + warning if warning else ''))
+        report = record.get('detail_analysis')
+        self.detail_label.set('50×：clean area %.1f µm² · %s · 实验结果，需复核' % (report['clean_um2'], report['verdict']['tier'])
+                              if report else '50× 照片可运行详细分析；缺少标定时仍保留普通候选。')
+        if record.get('settings', {}).get('objective', '').lower() == '50x':
+            self.detail_info.pack(fill='x', pady=5)
+            self.detail_button.pack(fill='x')
+        else:
+            self.detail_info.pack_forget()
+            self.detail_button.pack_forget()
+        enabled(self.detail_button, bool(report) and not self.busy)
+        enabled(self.calibration_button, self.project is not None and self.image is not None and not self.busy)
+        enabled(self.blobs_button, mode == 'rhombo' and not self.busy)
         reviewable = bool(self.pending.curselection()) or association.get('status') == 'pending'
         enabled(self.accept_button, not self.busy and reviewable)
         enabled(self.reject_button, not self.busy and reviewable)
         # Empty sessions should offer a starting point, rather than empty tables.
         for section, visible in ((self.candidate_section, self.image is not None),
-                                 (self.detail_section, bool(self.run_target_ids or self.pending_ids))):
+                                 (self.detail_section, bool(self.run_target_ids or self.pending_ids)),
+                                 (self.detail_report_section, record.get('settings', {}).get('objective', '').lower() == '50x')):
             if visible and not section.winfo_manager():
                 section.pack(fill='x', pady=(0, 8), before=self.return_button)
             elif not visible and section.winfo_manager():

@@ -14,6 +14,25 @@ from . import screening
 
 
 class Workbench(Desktop):
+    def preview(self):
+        if self.image is None or self.busy:
+            return
+        if not self.project or not self.current_id:
+            return super().preview()
+        from .analysis import analyze_record
+        from .project import Project
+        try:
+            self.persist_current()
+            snapshot = Project(self.project.path, deepcopy(self.project.data))
+            image_id, photo, mask, settings = self.current_id, self.image, self.mask, self.get_settings()
+            def calculate():
+                result = analyze_record(snapshot, snapshot.image(image_id), photo, settings, mask)
+                snapshot.save()
+                return snapshot, image_id, result
+            self.work(calculate, 'manual_analysis')
+        except (ValueError, OSError) as exc:
+            messagebox.showerror('Analysis', str(exc))
+
     def __init__(self, root):
         super().__init__(root)
         root.title('Flake Finder - Manual scan workstation')
@@ -333,6 +352,9 @@ class Workbench(Desktop):
             info = screening.set_sample_info(self.project, self.group.get(), self.sample_material.get(),
                                              float(self.sample_oxide.get()), 'rhombo' if self.sample_rhombo.get() else 'off')
             self.project.save()
+            self.latest_detection = None
+            self.preview_result = None
+            self.populate_proposals()
             self.log_run('Sample %s: %s on %g nm oxide, screening %s. Photos need the objective pixel size (um/px) '
                          'for ranking.' % (self.group.get().strip(), info['material'], info['oxide_nm'], info['screening']))
             self.update_run_state()
@@ -422,6 +444,17 @@ class Workbench(Desktop):
             messagebox.showerror('Photo association', str(exc))
 
     def handle_result(self, kind, result):
+        if kind == 'manual_analysis':
+            project, image_id, detection = result
+            self.internal_attach = True
+            try:
+                self.attach_project(project)
+                self.select_id(image_id)
+            finally:
+                self.internal_attach = False
+            self.latest_detection = detection
+            self.handle_result('preview', detection)
+            return True
         if kind == 'capture':
             self.progress.stop()
             entry = result['entry']

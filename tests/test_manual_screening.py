@@ -112,7 +112,8 @@ class ImportIntegrationTests(unittest.TestCase):
         out = import_capture(self.project, self.entry(0.5))
         rec = out['project'].image(out['image_id'])
         self.assertNotIn('screening_warning', rec)
-        self.assertNotIn('blob_candidates', out['detection'])
+        self.assertEqual(out['detection']['analysis_mode'], 'contrast')
+        self.assertEqual(out['detection']['blob_candidates'], out['detection']['candidates'])
 
 
 if __name__ == '__main__':

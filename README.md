@@ -50,6 +50,7 @@ in the [manual-microscope v2 guide](docs/manual-microscope-v2.md), including a l
 The [v3 terrace guide](docs/manual-microscope-v3.md) covers uniform-colour region proposals, saved boundaries and
 optional empirical layer-reference experiments; absolute layer accuracy has not been established.
 The default window now opens the [v6 task-oriented workspace](docs/manual-microscope-v6.md), with Capture, Map and Photos pages and optional advanced tools.
+The [v7 guide](docs/manual-microscope-v7.md) adds a shared screening route, measured objective calibration, and a 50x adapter for the original high-magnification analysis; this microscope does not require a 100x objective.
 The [v4 acquisition guide](docs/manual-microscope-v4.md) describes the camera-folder inbox,
 automatic analysis, current-flake workflow, pause/stop controls and reviewed multi-objective photo grouping.
 The [v5 local-map guide](docs/manual-microscope-v5.md) covers incremental image-only positioning, revisit hints,

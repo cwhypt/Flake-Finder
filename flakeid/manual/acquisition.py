@@ -7,7 +7,6 @@ import re
 import cv2
 
 from .config import Settings
-from .contrast import detect
 from .images import read_image
 from .project import Project, checksum
 from .register import objective_magnification
@@ -105,29 +104,6 @@ def capture_context(project, sample_group, objective, exploration_objective, tar
                 target_id=target_id if mag > base else None, mode='detail' if mag > base else 'explore')
 
 
-def _rank_with_screening(snapshot, record, detection, photo, settings, sample_group):
-    """Exploration photos of a sample with material/oxide set: the original rhombohedral screening ranks the targets.
-    Falls back to the contrast blobs (kept as detection['blob_candidates']) with a recorded reason."""
-    from . import screening
-    info = screening.sample_info_for(snapshot, sample_group)
-    if not info or info.get('screening', 'rhombo') == 'off':
-        return
-    try:
-        result = screening.screen(photo, settings, info, screening.active_profile(snapshot), name=record['name'])
-    except screening.ScreeningUnavailable as exc:
-        record['screening_warning'] = str(exc)
-        return
-    except Exception as exc:   # an analysis failure must not lose the capture; the blobs stay usable
-        record['screening_warning'] = 'Rhombohedral screening failed (%s: %s); showing contrast blobs' % (type(exc).__name__, exc)
-        return
-    record.pop('screening_warning', None)
-    record['screening_summary'] = {k: v for k, v in result.items() if k != 'candidates'}
-    detection['blob_candidates'] = detection['candidates']
-    detection['candidates'] = result['candidates']
-    detection['overlay'] = screening.annotate(detection['overlay'], result['candidates'])
-    detection['warnings'] = list(detection.get('warnings', [])) + result['warnings']
-
-
 def import_capture(project, entry, locator=None):
     """Work on a project snapshot. Never infer a spatial transform from the current target."""
     path = Path(entry['path'])
@@ -157,12 +133,8 @@ def import_capture(project, entry, locator=None):
     if context['target_id']:
         record['flake_association'] = dict(target_id=context['target_id'], status='pending',
                                           source='operator_capture_context', spatial_registration=False)
-    detection = detect(photo, settings)
-    if context['mode'] == 'explore':
-        _rank_with_screening(snapshot, record, detection, photo, settings, context['sample_group'])
-    record['detection_proposals'] = deepcopy(detection['candidates'])
-    record['analysis_summary'] = dict(candidate_count=len(detection['candidates']), threshold=detection['threshold'],
-                                      background_method=detection['background_method'], noise_floor=detection['noise_floor'])
+    from .analysis import analyze_record
+    detection = analyze_record(snapshot, record, photo, settings)
     map_observation = None
     if context['mode'] == 'explore':
         from .localmap import Locator

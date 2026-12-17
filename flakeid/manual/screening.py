@@ -54,21 +54,23 @@ def validate_profile(data):
         raise ValueError("oxide_shift_nm must be 'auto' or a number")
     if "window_layers" in data:
         w = data["window_layers"]
-        if not (isinstance(w, (list, tuple)) and len(w) == 2 and 0 <= w[0] < w[1]):
+        if not (isinstance(w, (list, tuple)) and len(w) == 2 and all(isinstance(v, (int, float)) and not isinstance(v, bool) and np.isfinite(v) for v in w) and 0 <= w[0] < w[1]):
             raise ValueError("window_layers must be [low, high]")
     for key in ("min_target_um2", "min_uniform_um2"):
-        if key in data and not (isinstance(data[key], (int, float)) and data[key] > 0):
+        if key in data and not (isinstance(data[key], (int, float)) and not isinstance(data[key], bool) and np.isfinite(data[key]) and data[key] > 0):
             raise ValueError(key + " must be positive")
     for mag, pts in (data.get("path") or {}).items():
         arr = np.asarray(pts, float)
         lay = np.asarray((data.get("path_layers") or {}).get(mag, []), float)
-        if arr.ndim != 2 or arr.shape[1] != 3 or len(arr) < 2:
+        if arr.ndim != 2 or arr.shape[1] != 3 or len(arr) < 2 or not np.isfinite(arr).all() or np.any(np.linalg.norm(np.diff(arr, axis=0), axis=1) < 1e-9):
             raise ValueError("path[%s] must be a list of >= 2 [R, G, B] points" % mag)
-        if len(lay) != len(arr) or np.any(np.diff(lay) <= 0):
+        if lay.ndim != 1 or len(lay) != len(arr) or not np.isfinite(lay).all() or np.any(np.diff(lay) <= 0):
             raise ValueError("path_layers[%s] must increase and match the path length" % mag)
     for mag, v in (data.get("tol") or {}).items():
         if not (isinstance(v, (int, float)) and 0 < v < 1):
             raise ValueError("tol[%s] must be in (0, 1)" % mag)
+    if 'max_targets' in data and (type(data['max_targets']) is not int or data['max_targets'] < 1):
+        raise ValueError('max_targets must be a positive integer')
     return data
 
 
@@ -121,10 +123,16 @@ def set_sample_info(project, sample_group, material, oxide_nm, screening="rhombo
         raise ValueError("screening must be 'rhombo' or 'off'")
     if not str(material or "").strip():
         raise ValueError("material must be named, e.g. graphite")
-    if isinstance(oxide_nm, bool) or not isinstance(oxide_nm, (int, float)) or not 0 < oxide_nm < 5000:
+    if isinstance(oxide_nm, bool) or not isinstance(oxide_nm, (int, float)) or not np.isfinite(oxide_nm) or not 0 < oxide_nm < 5000:
         raise ValueError("oxide_nm must be a thickness in nm, e.g. 285")
-    project.data.setdefault("sample_info", {})[group] = dict(material=str(material).strip().lower(),
-                                                              oxide_nm=float(oxide_nm), screening=screening)
+    info = dict(material=str(material).strip().lower(), oxide_nm=float(oxide_nm), screening=screening)
+    if project.data.get('sample_info', {}).get(group) != info:
+        for record in project.data['images']:
+            if record.get('sample_group', record.get('source_group', '')) == group:
+                for key in ('detail_analysis', 'detail_warning', 'screening_summary', 'screening_warning',
+                            'detection_proposals', 'blob_proposals', 'analysis_summary'):
+                    record.pop(key, None)
+    project.data.setdefault("sample_info", {})[group] = info
     return project.data["sample_info"][group]
 
 
@@ -173,9 +181,13 @@ def screen(photo_bgr, settings, sample_info, profile=None, name="manual_photo"):
     objective is not configured.
     """
     from ..pipeline import find_flakes
+    if settings.objective.lower() != '10x':
+        raise ScreeningUnavailable('Exploration rhombo screening currently uses a 10x colour path; other objectives need their own adapter')
     material, oxide_nm, pixel_um = sample_requirements(sample_info, settings)
     profile = validate_profile(profile or {})
     warnings = []
+    if '10x' not in (profile.get('path') or {}):
+        warnings.append('Using original-camera 10x colour path; layer estimates are unverified for this camera.')
     with applied(profile) as RH:
         if not RH.applies(material, oxide_nm, "on"):
             raise ScreeningUnavailable("rhombohedral screening is for graphite, not " + material)
