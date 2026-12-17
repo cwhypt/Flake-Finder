@@ -10,6 +10,7 @@ import cv2
 from .acquisition import FolderInbox, capture_context, import_capture, pin_proposal, review_capture
 from .config import Settings
 from .desktop import Desktop
+from . import screening
 
 
 class Workbench(Desktop):
@@ -56,6 +57,21 @@ class Workbench(Desktop):
         self.capture_lens.set('10x')
         self.capture_lens.pack(side='left')
         self.capture_lens.bind('<<ComboboxSelected>>', lambda event: self.update_run_state())
+        sample_row = ttk.Frame(self.run_tab)
+        sample_row.pack(fill='x', pady=2)
+        ttk.Label(sample_row, text='Sample:').pack(side='left')
+        self.sample_material = ttk.Combobox(sample_row, values=['graphite', 'hbn', 'tmd'], width=9)
+        self.sample_material.set('graphite')
+        self.sample_material.pack(side='left')
+        ttk.Label(sample_row, text=' oxide nm').pack(side='left')
+        self.sample_oxide = ttk.Entry(sample_row, width=6)
+        self.sample_oxide.insert(0, '285')
+        self.sample_oxide.pack(side='left')
+        self.sample_rhombo = tk.BooleanVar(value=True)
+        ttk.Checkbutton(sample_row, text='Rhombo ranking', variable=self.sample_rhombo).pack(side='left')
+        ttk.Button(sample_row, text='Set', width=5, command=self.apply_sample_info).pack(side='right')
+        self.sample_label = tk.StringVar(value='Sample material/oxide not set: candidates are unranked contrast blobs')
+        ttk.Label(self.run_tab, textvariable=self.sample_label, wraplength=430).pack(fill='x')
         self.flake_label = tk.StringVar(value='Current flake: none - exploring')
         ttk.Label(self.run_tab, textvariable=self.flake_label, wraplength=430).pack(fill='x', pady=4)
         target_row = ttk.Frame(self.run_tab)
@@ -68,13 +84,17 @@ class Workbench(Desktop):
         candidate_bar.pack(fill='x')
         ttk.Label(candidate_bar, text='Candidates (double-click image or row):').pack(side='left')
         ttk.Button(candidate_bar, text='Analyze photo', command=self.preview).pack(side='right')
-        self.proposals = ttk.Treeview(self.run_tab, columns=('area', 'contrast'), show='tree headings', height=4, selectmode='browse')
+        self.proposals = ttk.Treeview(self.run_tab, columns=('area', 'contrast', 'layers', 'core'), show='tree headings', height=6, selectmode='browse')
         self.proposals.heading('#0', text='Candidate')
         self.proposals.heading('area', text='Area px')
         self.proposals.heading('contrast', text='RGB |C|')
         self.proposals.column('#0', width=120)
         self.proposals.column('area', width=85)
         self.proposals.column('contrast', width=85)
+        self.proposals.heading('layers', text='Layers')
+        self.proposals.heading('core', text='Core um2')
+        self.proposals.column('layers', width=55)
+        self.proposals.column('core', width=75)
         self.proposals.pack(fill='x')
         self.proposals.bind('<<TreeviewSelect>>', self.inspect_proposal)
         ttk.Button(self.run_tab, text='Keep selected candidate and photograph this flake', command=self.keep_proposal).pack(fill='x')
@@ -167,6 +187,11 @@ class Workbench(Desktop):
         state = 'Paused' if self.paused and self.running else ('Watching' if self.running else 'Stopped / ready')
         name = next((c['name'] for c in self.project.data['candidates'] if c['id'] == self.active_target), None) if self.project else None
         self.flake_label.set('Current flake: ' + (name or 'none - exploring'))
+        if hasattr(self, 'sample_label'):
+            info = screening.sample_info_for(self.project, self.group.get()) if self.project else {}
+            self.sample_label.set('Sample info: %s on %g nm oxide, rhombo ranking %s' % (
+                info['material'], info['oxide_nm'], 'on' if info.get('screening', 'rhombo') != 'off' else 'off')
+                if info else 'Sample material/oxide not set: candidates are unranked contrast blobs')
         queue = len(self.inbox.entries) if self.inbox else 0
         self.run_state.set('%s | %s | %s | %d waiting' % (state, self.group.get() or 'no sample', self.capture_lens.get(), queue))
 
@@ -237,8 +262,12 @@ class Workbench(Desktop):
         self.proposal_rows = rows
         self.proposal_image_id = self.current_id
         for index, proposal in enumerate(rows):
-            self.proposals.insert('', 'end', iid=str(index), text='Candidate %s' % proposal['candidate_id'],
-                                  values=(proposal['area_px'], '%.3f' % proposal['contrast_norm']))
+            ranked = proposal.get('source') == 'rhombo'
+            self.proposals.insert('', 'end', iid=str(index),
+                                  text=('#%d flake %s' % (proposal['rank'], proposal['flake_id'])) if ranked
+                                  else 'Candidate %s' % proposal['candidate_id'],
+                                  values=(proposal['area_px'], '%.3f' % proposal['contrast_norm'],
+                                          proposal['layers'] if ranked else '', '%.0f' % proposal['core_um2'] if ranked else ''))
 
     def refresh_run_lists(self):
         if not hasattr(self, 'flake_choice'):
@@ -297,6 +326,19 @@ class Workbench(Desktop):
         self.refresh_run_lists()
         self.update_run_state()
 
+    def apply_sample_info(self):
+        if self.busy or not self.project:
+            return
+        try:
+            info = screening.set_sample_info(self.project, self.group.get(), self.sample_material.get(),
+                                             float(self.sample_oxide.get()), 'rhombo' if self.sample_rhombo.get() else 'off')
+            self.project.save()
+            self.log_run('Sample %s: %s on %g nm oxide, screening %s. Photos need the objective pixel size (um/px) '
+                         'for ranking.' % (self.group.get().strip(), info['material'], info['oxide_nm'], info['screening']))
+            self.update_run_state()
+        except ValueError as exc:
+            messagebox.showerror('Sample', str(exc))
+
     def inspect_proposal(self, event=None):
         if self.busy or not self.proposals.selection() or self.proposal_image_id != self.current_id:
             return
@@ -304,7 +346,13 @@ class Workbench(Desktop):
         overlay = self.image.copy()
         x, y, w, h = [p[k] for k in ('bbox_x', 'bbox_y', 'bbox_w', 'bbox_h')]
         cv2.rectangle(overlay, (x, y), (x + w, y + h), (0, 255, 255), 3)
+        if p.get('source') == 'rhombo':
+            cv2.drawMarker(overlay, (int(p['target_x_px']), int(p['target_y_px'])), (0, 0, 255), cv2.MARKER_CROSS, 40, 3)
         self.show(overlay)
+        if p.get('source') == 'rhombo':
+            self.status.set('Rank %d | flake %s | ~%d layers | score %.3f | clean core %.0f um2 | aim at the red cross' %
+                            (p['rank'], p['flake_id'], p['layers'], p['score'], p['core_um2']))
+            return
         self.status.set('Candidate %s | area %d px | RGB contrast %.4f, %.4f, %.4f' %
                         (p['candidate_id'], p['area_px'], p['contrast_r'], p['contrast_g'], p['contrast_b']))
 
@@ -404,6 +452,9 @@ class Workbench(Desktop):
             self.populate_proposals(self.latest_detection['candidates'])
             self.refresh_run_lists()
             self.checkpoint_queue()
+            warning = self.project.image(imported['image_id']).get('screening_warning')
+            if warning:
+                self.log_run('Ranking unavailable, showing contrast blobs: ' + warning)
             self.log_run('Received ' + Path(entry['path']).name + ': %d candidates; %s' %
                          (len(self.proposal_rows), 'confirm flake association below' if entry['context']['target_id'] else 'select a useful flake'))
             self.update_run_state()

@@ -1,0 +1,8 @@
+{
+  "name": "manual-microscope-10x (example: copy to rhombo_local.json and edit)",
+  "oxide_shift_nm": 0,
+  "window_layers": [3, 25],
+  "min_target_um2": 300,
+  "max_targets": 40,
+  "tol": {"10x": 0.07}
+}

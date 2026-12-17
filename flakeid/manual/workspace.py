@@ -142,6 +142,22 @@ class Workspace(MapWorkbench):
         self.explore_lens.pack(side='left')
         self.explore_lens.bind('<<ComboboxSelected>>', self.exploration_changed, add='+')
         self.explore_lens.bind('<MouseWheel>', lambda event: 'break')
+        row = ttk.Frame(self.setup_box)
+        row.pack(fill='x', pady=2)
+        ttk.Label(row, text='材料 / 氧化层', width=10).pack(side='left')
+        self.sample_material = ttk.Combobox(row, values=['graphite', 'hbn', 'tmd'], width=8)
+        self.sample_material.set('graphite')
+        self.sample_material.pack(side='left')
+        self.sample_oxide = ttk.Entry(row, width=5)
+        self.sample_oxide.insert(0, '285')
+        self.sample_oxide.pack(side='left', padx=(4, 0))
+        ttk.Label(row, text='nm').pack(side='left')
+        ttk.Button(row, text='应用', width=5, command=self.apply_sample_info).pack(side='right')
+        self.sample_rhombo = tk.BooleanVar(value=True)
+        ttk.Checkbutton(self.setup_box, text='用 rhombo 评分排序候选（需物镜像素尺寸 µm/px）',
+                        variable=self.sample_rhombo).pack(anchor='w')
+        self.sample_label = tk.StringVar()
+        ttk.Label(self.setup_box, textvariable=self.sample_label, wraplength=345).pack(fill='x')
         ttk.Button(self.setup_box, text='选择相机存图文件夹…', command=self.choose_folder).pack(fill='x', pady=3)
         ttk.Label(self.setup_box, textvariable=self.folder, wraplength=345).pack(fill='x')
         ttk.Checkbutton(self.setup_box, text='启动时也导入文件夹中已有照片',
@@ -171,11 +187,15 @@ class Workspace(MapWorkbench):
         self.proposals.heading('#0', text='候选')
         self.proposals.heading('area', text='面积 / px')
         self.proposals.heading('contrast', text='对比度')
+        self.proposals.heading('layers', text='层数')
+        self.proposals.heading('core', text='核心 µm²')
         self.candidate_hint = tk.StringVar(value='点击“识别候选”分析当前照片。')
         ttk.Label(candidates, textvariable=self.candidate_hint, wraplength=315).pack(fill='x', pady=3)
-        self.proposals.column('#0', width=120, minwidth=70)
-        self.proposals.column('area', width=90, minwidth=60)
-        self.proposals.column('contrast', width=90, minwidth=60)
+        self.proposals.column('#0', width=95, minwidth=60)
+        self.proposals.column('area', width=65, minwidth=45)
+        self.proposals.column('contrast', width=60, minwidth=45)
+        self.proposals.column('layers', width=45, minwidth=35)
+        self.proposals.column('core', width=65, minwidth=45)
         self.proposals.bind('<Double-Button-1>', self.inspect_proposal)
         self.proposals.bind('<<TreeviewSelect>>', lambda event: self.update_run_state(), add='+')
         self.keep_button = ttk.Button(candidates, text='保留候选 → 拍摄这个 flake',
@@ -434,7 +454,8 @@ class Workspace(MapWorkbench):
         if not hasattr(self, 'candidate_hint'):
             return
         for index, proposal in enumerate(self.proposal_rows):
-            self.proposals.item(str(index), text='候选 %s' % proposal['candidate_id'])
+            if proposal.get('source') != 'rhombo':
+                self.proposals.item(str(index), text='候选 %s' % proposal['candidate_id'])
         analyzed = self.latest_detection is not None or self.preview_result is not None or (
             self.project and self.current_id and 'detection_proposals' in self.project.image(self.current_id))
         self.candidate_hint.set('找到 %d 个候选，点击查看后保留。' % len(self.proposal_rows)
