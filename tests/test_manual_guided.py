@@ -120,6 +120,31 @@ class GuidedTests(unittest.TestCase):
         self.assertAlmostEqual(before[1], after[1], places=2)
         self.assertAlmostEqual(before[2], after[2], places=2)
 
+    def test_closing_the_window_mid_capture_keeps_the_view_to_return_to(self):
+        self.app.show(self.app.image, 1.5)
+        self.app.canvas.update_idletasks()
+        self.app.canvas.xview_moveto(0.25)
+        before = (self.app.display_factor[0], self.app.canvas.xview()[0])
+        guide = self.app.start_flow()
+        guide.act()
+        guide.act()                                   # target picked: the view is remembered in the project
+        self.assertIn('return_view', self.app.project.data)
+        guide.close()
+        self.app.show(self.app.image, 0.5)
+        guide = self.app.start_flow()                 # a new window, same capture in progress
+        self.assertEqual(guide.return_view['image_id'], self.low['id'])
+        guide.go('lens')                              # (a real capture reopens here; the tutorial starts at its intro)
+        guide.act()                                   # confirm the objective
+        self.assertEqual(guide.stage, 'photo')
+        guide.act()
+        guide.act()
+        self.assertEqual(guide.stage, 'return_low')
+        guide.act()
+        after = (self.app.display_factor[0], self.app.canvas.xview()[0])
+        self.assertAlmostEqual(before[0], after[0], places=3)
+        self.assertAlmostEqual(before[1], after[1], places=2)
+        self.assertNotIn('return_view', self.app.project.data)
+
     def test_rejection_waits_for_a_new_photo_without_advancing(self):
         guide = self.enter_photo()
         guide.reject()

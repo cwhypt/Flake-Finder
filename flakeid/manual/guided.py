@@ -17,7 +17,11 @@ class GuidedSession:
         self.demo = bool(app.project.data.get('simulation'))
         self.closed, self.timer = False, None
         self.stage, self.signature = None, None
-        self.return_view, self.selected_photo = None, None
+        self.selected_photo = None
+        # where the low-magnification view was when the flake was picked; kept in the project, so closing this window
+        # (or the program) mid-capture still returns there
+        saved = app.project.data.get('return_view') if app.active_target else None
+        self.return_view = dict(saved) if isinstance(saved, dict) and 'image_id' in saved else None
         self.exported = None
         self.window = tk.Toplevel(app.root)
         self.window.title('Flake Finder · ' + ('演示引导' if self.demo else '逐步采集'))
@@ -284,6 +288,7 @@ class GuidedSession:
             app.select_id(self.overview_id)
         self.return_view = dict(image_id=self.overview_id, scale=1/app.display_factor[0],
                                 x=app.canvas.xview()[0], y=app.canvas.yview()[0])
+        app.project.data['return_view'] = dict(self.return_view)
         kind, value = self.candidate_options[selected[0]]
         target = value if kind == 'target' else pin_proposal(app.project, self.overview_id, value)
         app.active_target = target['id']
@@ -417,6 +422,8 @@ class GuidedSession:
         target = next((c for c in app.project.data['candidates'] if c['id'] == app.active_target), None)
         image_id = self.return_view['image_id'] if self.return_view else (target['image_id'] if target else None)
         app.continue_exploring()
+        app.project.data.pop('return_view', None)
+        app.project.save()
         if image_id:
             app.select_id(image_id)
             if self.return_view:
