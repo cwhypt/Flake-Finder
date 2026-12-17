@@ -132,6 +132,39 @@ def manual_place(project, image_id, reference_id=None, shift_px=None, correspond
     return nodes[image_id]
 
 
+ROTATED_MIN_INLIERS = 25                 # a turned copy is only reported with this many consistent matches ...
+ROTATED_MIN_RATIO = 0.5                  # ... making up at least this share of the mutual matches
+ROTATED_SCALE = (0.9, 1.1)               # one objective: the scale stays near 1
+
+
+def rotated_view(rejected, nodes, settings):
+    """The best rotated-copy relation among the rejected pairs of a photo that could not be placed, or None.
+
+    stitch.match_pair rejects a pair whose fit is a rotation (or scale change) instead of a translation.  A chip that was
+    taken off and put back is turned by some angle: many matches then agree on one similarity transform.  This is only
+    reported (translation-only maps cannot hold it); it is never used to place or join anything."""
+    best = None
+    for entry in rejected:
+        found = entry.get('similarity')
+        if not found or entry['reference_id'] not in nodes:
+            continue
+        if (found['inliers'] < max(ROTATED_MIN_INLIERS, 2 * settings.min_matches) or found['inlier_ratio'] < ROTATED_MIN_RATIO
+                or not ROTATED_SCALE[0] <= found['scale'] <= ROTATED_SCALE[1]):
+            continue
+        if best is None or found['inliers'] > best['inliers']:
+            best = dict(found, reference_id=entry['reference_id'], component_id=nodes[entry['reference_id']]['component_id'])
+    return best
+
+
+def rotated_text(observation):
+    """Operator wording for a photo that looks like a turned copy of mapped ground (or None)."""
+    found = (observation or {}).get('rotated_view')
+    if not found:
+        return None
+    return ('这张照片像是已有区域旋转了约 %.1f° 后的同一处（芯片取下后重新放置？）。地图只支持平移，所以不会并入，已作为独立区域保留；'
+            '不同区域的位置不可比较。' % abs(found['rotation_deg']))
+
+
 class Locator:
     # A new photo is matched against the most recently placed `search_recent` references first (the operator moves a
     # little between photos), then against the placed neighbours of every reference that matched (their rectangles can
@@ -266,6 +299,12 @@ class Locator:
         observation['references_checked']=len(checked)
         observation['references_total']=len(references)
         observation['search']=search
+        if not matches:
+            rotated = rotated_view(rejected, nodes, settings)
+            if rotated:
+                observation['rotated_view'] = rotated
+                observation['reason'] += ('; it looks like the same area turned by %.1f degrees (chip taken off and put back?).'
+                                          ' The map is translation-only, so it stays a separate region' % rotated['rotation_deg'])
         if matches:
             components = {m['component_id'] for m in matches}
             spread = float(np.max(np.linalg.norm(np.array([m['proposed_xy'] for m in matches]) - matches[0]['proposed_xy'], axis=1)))

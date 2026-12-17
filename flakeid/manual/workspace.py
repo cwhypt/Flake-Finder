@@ -754,7 +754,8 @@ class Workspace(MapWorkbench):
             'stale': '图片分组或排除区域已更改，请重新定位。',
             'already_placed': '已保留之前确定的位置。',
         }
-        self.map_status.set(descriptions.get(observation.get('status'), '新探索照片会自动定位；已有照片可点击“整理”。'))
+        from .localmap import rotated_text
+        self.map_status.set(rotated_text(observation) or descriptions.get(observation.get('status'), '新探索照片会自动定位；已有照片可点击“整理”。'))
 
     def handle_result(self, kind, result):
         if kind == 'error':

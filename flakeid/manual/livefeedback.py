@@ -65,7 +65,8 @@ def receipt(record, observation, mode, candidates):
         return 'yellow', '高倍率照片已保存并处理。保持当前位置，返回比较低倍参考并明确确认照片归属。'
     status = (observation or {}).get('status')
     if record.get('map_warning') or status not in ('new_component', 'located', 'revisit'):
-        reason = record.get('map_warning') or (observation or {}).get('reason') or '没有可靠的图片重叠定位结果'
+        from .localmap import rotated_text
+        reason = record.get('map_warning') or rotated_text(observation) or (observation or {}).get('reason') or '没有可靠的图片重叠定位结果'
         return 'red', '照片已保存并识别，拼接尚未成功：%s。请退回有重叠的视野后重拍。' % reason
     if candidates:
         return 'yellow', '发现 %d 个待检查候选。先保持位置、检查并保留目标，再按引导切换物镜。' % len(candidates)

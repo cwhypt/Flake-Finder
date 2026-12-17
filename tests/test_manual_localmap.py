@@ -143,6 +143,33 @@ class LocalMapTests(unittest.TestCase):
         self.assertLess(report['references_checked'], 20)          # not the whole map
         self.assertEqual(len(calls), len(set(calls)))
 
+    def test_a_turned_copy_of_mapped_ground_is_reported_but_never_joined(self):
+        from flakeid.manual.localmap import rotated_text
+        for angle in (3.0, -20.0, 90.0):
+            self.project = Project.create(self.root / ('turned%d.json' % angle))       # one chip re-mounted per project
+            a = self.add('a', self.source[:600, :700])
+            self.locator.locate(self.project, a['id'])
+            turned = cv2.warpAffine(self.source[:600, :700], cv2.getRotationMatrix2D((350, 300), angle, 1.0), (700, 600),
+                                    borderValue=(150, 150, 150))
+            record = self.add('turned%d' % angle, turned)
+            observation = self.locator.locate(self.project, record['id'])
+            self.assertEqual(observation['status'], 'unconnected')
+            found = observation['rotated_view']
+            self.assertAlmostEqual(abs(found['rotation_deg']), abs(angle), delta=1.0)
+            self.assertEqual((found['reference_id'], found['component_id']), (a['id'], a['id']))
+            self.assertIn('%.1f' % abs(angle), rotated_text(observation))
+            self.assertIn('separate region', observation['reason'])
+            self.assertEqual(state(self.project)['nodes'][record['id']]['component_id'], record['id'])   # never joined
+
+    def test_unrelated_photo_is_not_called_a_turned_copy(self):
+        from flakeid.manual.localmap import rotated_text
+        a = self.add('a', self.source[:600, :700])
+        self.locator.locate(self.project, a['id'])
+        other = self.add('other', texture(seed=33)[:600, :700])
+        observation = self.locator.locate(self.project, other['id'])
+        self.assertNotIn('rotated_view', observation)
+        self.assertIsNone(rotated_text(observation))
+
     def test_near_duplicate_is_reported_as_revisit(self):
         a = self.add('a', self.source[:500, :600])
         b = self.add('b', (self.source[:500, :600].astype(float) * .85).astype(np.uint8))

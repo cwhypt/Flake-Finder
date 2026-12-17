@@ -51,7 +51,13 @@ def match_pair(a, b, shape_a, shape_b, settings):
         return dict(report, reason="no consistent transform")
     linear = affine[:, :2]
     if np.max(np.abs(linear - np.eye(2))) > 0.015:
-        return dict(report, reason="rotation or scale change: use one objective and fixed camera orientation")
+        # (b -> a; rotation_deg is how far the new image must be turned to lie on the reference)
+        found = mask.ravel().astype(bool)
+        similarity = dict(rotation_deg=float(np.degrees(np.arctan2(affine[1, 0], affine[0, 0]))),
+                          scale=float(np.hypot(affine[0, 0], affine[1, 0])),
+                          inliers=int(found.sum()), inlier_ratio=float(found.mean()))
+        return dict(report, reason="rotation or scale change: use one objective and fixed camera orientation",
+                    similarity=similarity)
     selected = mask.ravel().astype(bool)
     shift = np.median((x - y)[selected], axis=0)
     errors = np.linalg.norm(x - y - shift, axis=1)
