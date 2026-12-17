@@ -191,7 +191,8 @@ def segment(contrast: np.ndarray, chip_mask: np.ndarray, saturated: np.ndarray,
     fg = cv2.morphologyEx(fg.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8)).astype(bool)
     # fill only small holes (dirt / pinholes on a flake); large enclosed areas
     # are usually bare substrate surrounded by debris
-    fg = remove_small_holes(fg, area_threshold=params.max_hole_px) & chip_mask
+    if params.max_hole_px > 0:
+        fg = remove_small_holes(fg, area_threshold=params.max_hole_px) & chip_mask
 
     chip_edge = chip_mask & ~cv2.erode(chip_mask.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
 

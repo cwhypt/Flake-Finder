@@ -3,6 +3,11 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .venv/
+.runtime/
+.env
+.env.*
+!.env.example
+OneDrive_2026-12-16.zip
 venv/
 .pytest_cache/
 
