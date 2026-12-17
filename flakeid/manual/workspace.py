@@ -352,6 +352,7 @@ class Workspace(MapWorkbench):
         ttk.Button(self.welcome, text='新建项目，开始采集', style='Accent.TButton', command=self.new_project).pack(fill='x', pady=4)
         ttk.Button(self.welcome, text='打开已有项目', command=self.open_project).pack(fill='x', pady=4)
         ttk.Button(self.welcome, text='先用现有照片试一试', command=self.import_photos).pack(fill='x', pady=4)
+        ttk.Button(self.welcome,text='无需相机，打开合成演示…',command=self.create_demo).pack(fill='x',pady=(12,4))
         ttk.Label(view, text='滚轮缩放 · 右键或中键拖动画面 · 双击候选查看 · Ctrl+0 适应窗口',
                   padding=5).grid(row=3, column=0, columnspan=2, sticky='w')
 
@@ -421,6 +422,10 @@ class Workspace(MapWorkbench):
     def begin_capture(self):
         if self.busy:
             return
+        if self.project and self.project.data.get('simulation'):
+            from tkinter import messagebox
+            messagebox.showinfo('合成演示','当前已有待确认的模拟 50× 照片，可选用 DEMO Flake 1 后复核。真实采图请新建或打开真实项目。')
+            return
         if self.project is None:
             self.new_project()
         if self.project is None:
@@ -440,6 +445,10 @@ class Workspace(MapWorkbench):
 
     def import_photos(self):
         if self.busy:
+            return
+        if self.project and self.project.data.get('simulation'):
+            from tkinter import messagebox
+            messagebox.showinfo('合成演示','演示与真实照片分开保存。导入真实照片前，请新建或打开真实项目。')
             return
         if self.project is None:
             self.new_project()
@@ -478,6 +487,28 @@ class Workspace(MapWorkbench):
             return
         from .batchui import BatchWindow
         BatchWindow(self)
+
+    def create_demo(self):
+        if self.busy:
+            return
+        from tkinter import filedialog,messagebox
+        from .demo import create
+        self.demo_previous_pause=self.paused
+        try:
+            if self.running:
+                self.paused=True
+                self.checkpoint_queue()
+            folder=filedialog.askdirectory(title='选择空目录生成独立的合成演示项目')
+            if not folder:
+                self.paused=self.demo_previous_pause
+                return
+            self.persist_current()
+            self.demo_job=True
+            self.work(lambda:create(folder,log=lambda message:self.events.put(('log',message))),'demo_create')
+        except (ValueError,OSError) as exc:
+            self.demo_job=False
+            self.paused=self.demo_previous_pause
+            messagebox.showerror('合成演示',str(exc))
 
     def show_coverage(self):
         if self.busy or self.map_result is None or 'coverage' not in self.map_result:
@@ -641,10 +672,15 @@ class Workspace(MapWorkbench):
         else:
             phase, hint = '准备探索', '选择相机存图文件夹并开始采集，或从“照片”导入已有图片后点击“识别候选”。'
         self.phase.set(phase)
+        if self.project and self.project.data.get('simulation'):
+            hint='合成演示，比例尺不可用于真实显微镜。\n已有 DEMO Flake 1 与待确认的 50× 照片：在下方选择照片，进入并排复核。也可直接查看地图和结果库。'
         self.next_step.set(hint)
         self.flake_label.set('当前：' + (target['name'] if target else '尚未选定 flake'))
-        self.project_caption.set(self.project.path.stem + ' · 自动保存' if self.project else '尚未打开项目')
+        self.project_caption.set(('合成演示 · ' if self.project and self.project.data.get('simulation') else '')+
+                                 (self.project.path.stem + ' · 自动保存' if self.project else '尚未打开项目'))
         self.begin_button.configure(text='继续采集' if self.running and self.paused else ('采集中' if self.running else '开始采集'))
+        if self.project and self.project.data.get('simulation'):
+            self.begin_button.configure(text='演示操作提示')
         enabled = lambda widget, value: widget.configure(state='normal' if value else 'disabled')
         enabled(self.begin_button, not self.busy and (not self.running or self.paused))
         enabled(self.pause_button, self.running and not self.paused)

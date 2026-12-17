@@ -121,6 +121,8 @@ class CatalogueWindow:
             self.name.set('')
             self.note.set('')
         self.status.set('当前 %d flakes。N 为未经独立验证的参考；待确认/拒绝照片不用于最佳质量汇总。' % len(self.rows))
+        if self.app.project.data.get('simulation'):
+            self.status.set('合成演示，比例尺不可用于真实显微镜。'+self.status.get())
         self.inspect()
 
     def inspect(self,event=None):

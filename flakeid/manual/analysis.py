@@ -80,4 +80,10 @@ def analyze_record(project, record, photo, settings, mask=None):
     record['analysis_summary'] = dict(candidate_count=len(result['candidates']), mode=result['analysis_mode'],
                                     threshold=result['threshold'], background_method=result['background_method'],
                                     noise_floor=result['noise_floor'])
+    if project.data.get('simulation'):
+        warning=project.data.get('simulation_warning','Synthetic demo; not real microscope measurements.')
+        result['warnings'].append(warning)
+        if record.get('detail_analysis'):
+            record['detail_analysis']['warnings'].append(warning)
+            record['detail_analysis']['calibration_status']='synthetic_arbitrary_units'
     return result

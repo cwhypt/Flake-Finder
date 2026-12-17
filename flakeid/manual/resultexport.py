@@ -52,6 +52,8 @@ def compatibility_tables(project, selected):
                     material=project.data.get('sample_info',{}).get(target['sample_group'],{}).get('material'),
                     quality='manual_target_not_segmented')
         row['flake_id'] = number
+        if target.get('simulation'):
+            row['quality']='synthetic_demo;'+str(row.get('quality',''))
         # Never place local-map coordinates in stage columns.
         row['stage_x_um'], row['stage_y_um'] = None, None
         if original_flake is None:
@@ -181,12 +183,13 @@ def export(project, output, target_ids=None):
     flakes,terraces,mapping = compatibility_tables(project,rows)
     csv_table(output/'flakes.csv',flakes,list(FlakeSummary.__dataclass_fields__))
     csv_table(output/'terraces.csv',terraces,list(Terrace.__dataclass_fields__))
-    summary_fields = ['id','name','sample_group','decision','quality','layers','layer_source','layers_verified','clean_um2','score','tier','pending_count','notes']
+    summary_fields = ['id','name','sample_group','simulation','decision','quality','layers','layer_source','layers_verified','clean_um2','score','tier','pending_count','notes']
     csv_table(output/'manual_flakes.csv',rows,summary_fields)
     photo_csv = [dict(target_id=r['id'],**p) for r in rows for p in r['photos']]
     csv_table(output/'photos.csv',photo_csv,['target_id','image_id','name','objective','ownership','quality'])
     write_json(output/'table-mapping.json',mapping)
     write_json(output/'catalogue.json',dict(schema_version=1, targets=rows,images=image_rows,
+               simulation=bool(project.data.get('simulation')),simulation_warning=project.data.get('simulation_warning'),
                coordinate_system='relative image pixels only; stage coordinates unavailable',
                colour_calibration=deepcopy(project.data.get('colour_calibration',{})),
                objective_calibrations=deepcopy(project.data.get('objective_calibrations',{})),
@@ -241,12 +244,19 @@ header{display:flex;gap:18px;align-items:center}header img{width:130px;height:10
 <nav><input id="search" type="search" placeholder="搜索 flake、样品或备注"><select id="decision"><option value="all">全部决定</option><option value="keep">保留</option><option value="review">待复核</option><option value="reject">拒绝</option><option value="undecided">未决定</option></select><span id="count"></span><a href="manual_flakes.csv">结果 CSV</a><a href="flakes.csv">原版字段 CSV</a></nav>'''+''.join(cards)+'''
 <script>function filter(){let q=document.getElementById('search').value.toLocaleLowerCase(),d=document.getElementById('decision').value,n=0;document.querySelectorAll('article').forEach(c=>{let visible=c.dataset.search.includes(q)&&(d==='all'||c.dataset.decision===d);c.hidden=!visible;if(visible)n++});document.getElementById('count').textContent=n+' flakes'}document.getElementById('search').addEventListener('input',filter);document.getElementById('decision').addEventListener('change',filter);filter();</script></main></html>'''
     Path(path).write_text(page,encoding='utf8')
+    if any(r.get('simulation') for r in rows):
+        page=page.replace('<h1>Flake Finder · 结果库</h1>',
+                          '<h1>Flake Finder · 合成演示结果</h1><p>合成图像与任意比例尺，仅用于软件流程演示，不用于真实显微镜测量。</p>')
+        Path(path).write_text(page,encoding='utf8')
 
 
 def write_viewer(output,images,targets):
     data=[dict(id=r['id'],name=r['name'],objective=r['settings']['objective'],file=r['file'],
                width=r['width'],height=r['height'],analysis=r.get('analysis_image'),
                pixel_um=r['settings'].get('pixel_um'),warnings=r.get('detail_analysis',{}).get('warnings',[])) for r in images]
+    if any(t.get('simulation') for t in targets):
+        for row in data:
+            row['warnings']=list(row['warnings'])+['SYNTHETIC DEMO: image/scale are not real microscope measurements.']
     encoded=json.dumps(data,ensure_ascii=False,allow_nan=False).replace('<','\\u003c').replace('>','\\u003e').replace('&','\\u0026')
     observations=[dict(id=t['id'],name=t['name'],image_id=o['image_id'],roi=o['roi']) for t in targets for o in t['observations']]
     target_data=json.dumps(observations,ensure_ascii=False,allow_nan=False).replace('<','\\u003c').replace('>','\\u003e').replace('&','\\u0026')

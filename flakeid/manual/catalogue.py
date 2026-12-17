@@ -93,6 +93,7 @@ def records(project):
                    'review' if report else 'retake' if 'retake' in statuses else 'rejected' if 'rejected' in statuses else 'unreviewed')
         screening = deepcopy(current_proposal) if current_proposal else None
         result.append(dict(id=target['id'], name=target['name'], sample_group=group, source_image_id=source['id'],
+                           simulation=bool(project.data.get('simulation')),
                            roi=deepcopy(target['roi']), observations=observations(target),
                            notes=target.get('notes', ''), decision=target.get('decision', 'undecided'),
                            photos=photo_rows, objectives=sorted({p['objective'] for p in photo_rows if p['ownership'] in ('overview','confirmed')}),

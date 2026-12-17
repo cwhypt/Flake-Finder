@@ -14,6 +14,29 @@ from . import screening
 
 
 class Workbench(Desktop):
+    def project_dialog(self,action):
+        if self.busy:
+            return
+        previous_pause=getattr(self,'paused',False)
+        watching=getattr(self,'running',False)
+        try:
+            if watching:
+                self.paused=True
+                self.checkpoint_queue()
+            action()
+        except (ValueError,OSError) as exc:
+            messagebox.showerror('Project',str(exc))
+        finally:
+            if hasattr(self,'paused'):
+                self.paused=previous_pause if self.running else False
+                self.update_run_state()
+
+    def new_project(self):
+        return self.project_dialog(super().new_project)
+
+    def open_project(self):
+        return self.project_dialog(super().open_project)
+
     def preview(self):
         if self.image is None or self.busy:
             return
@@ -164,6 +187,9 @@ class Workbench(Desktop):
     def start_run(self):
         if self.busy:
             return
+        if self.project and self.project.data.get('simulation'):
+            messagebox.showinfo('合成演示','演示项目不连接真实相机文件夹。使用真实显微镜前，请新建或打开真实项目。')
+            return
         if self.project is None:
             self.new_project()
             if self.project is None:
@@ -259,6 +285,10 @@ class Workbench(Desktop):
 
     def attach_project(self, project):
         if hasattr(self, 'inbox') and not self.internal_attach:
+            if self.inbox is not None and self.project is not None:
+                self.checkpoint_queue()
+                if self.project.path==project.path:
+                    project.data['capture_run']=deepcopy(self.project.data.get('capture_run',{}))
             self.running = False
             self.inbox = None
             saved = project.data.get('active_capture_target')
@@ -274,6 +304,13 @@ class Workbench(Desktop):
 
     def select(self, event=None):
         super().select(event)
+        if hasattr(self,'sample_material') and self.project and not self.busy:
+            info=screening.sample_info_for(self.project,self.group.get())
+            if info:
+                self.sample_material.set(info['material'])
+                self.sample_oxide.delete(0,'end')
+                self.sample_oxide.insert(0,'%g' % info['oxide_nm'])
+                self.sample_rhombo.set(info.get('screening','rhombo')!='off')
         if hasattr(self, 'proposals') and not self.busy:
             self.latest_detection = None
             self.refresh_run_lists()
@@ -449,6 +486,18 @@ class Workbench(Desktop):
             messagebox.showerror('Photo association', str(exc))
 
     def handle_result(self, kind, result):
+        if kind == 'demo_create':
+            self.demo_job=False
+            self.attach_project(result)
+            self.select_id(result.data['demo_start_image_id'])
+            if hasattr(self,'setup_open') and self.setup_open.get():
+                self.toggle_setup()
+            self.tabs.select(self.run_tab)
+            self.status.set('合成演示已打开：选用 DEMO Flake 1，再检查待确认的 50× 照片；此比例尺不可用于真实显微镜。')
+            return True
+        if kind == 'error' and getattr(self,'demo_job',False):
+            self.demo_job=False
+            self.paused=getattr(self,'demo_previous_pause',False)
         if kind == 'batch_progress':
             receiver,row=result
             receiver.received(row)

@@ -27,11 +27,14 @@ def scope(project, record):
         raise ValueError('Choose a 10x/50x graphite photo and apply sample/oxide information first')
     if settings.pixel_um is None:
         raise ValueError('Save the measured pixel size for this photo before collecting calibration samples')
-    return dict(objective=settings.objective, width=record['width'], height=record['height'],
+    result=dict(objective=settings.objective, width=record['width'], height=record['height'],
                 material=info['material'], oxide_nm=float(info['oxide_nm']), pixel_um=settings.pixel_um,
                 camera_setup=project.data.get('camera_setup', 'local-microscope'),
                 recipe='pipeline-halfscale-v1' if settings.objective == '10x' else 'detail-mode3-v1',
                 background_sigma_px=settings.background_sigma_px if settings.objective == '50x' else None)
+    if project.data.get('simulation'):
+        result['simulation']=True
+    return result
 
 
 def extract(project, image_id, roi):
@@ -86,6 +89,8 @@ def extract(project, image_id, roi):
 
 
 def add_sample(project, image_id, roi, layers, role, trusted, source):
+    if project.data.get('simulation') and trusted:
+        raise ValueError('Synthetic demo cannot provide an independent physical layer reference')
     if role not in ('fit', 'validation') or type(trusted) is not bool:
         raise ValueError('Choose fit/validation and explicitly identify reference provenance')
     if isinstance(layers, bool) or not isinstance(layers, (int, float)) or not math.isfinite(layers) or layers <= 0:
@@ -260,9 +265,11 @@ def import_version(project, path):
         raise ValueError('Bundle has no profile parameters')
     validate_profile(version['profile'])
     required = {'objective', 'width', 'height', 'material', 'oxide_nm', 'pixel_um', 'camera_setup', 'recipe', 'background_sigma_px'}
-    if not isinstance(version.get('scope'), dict) or set(version['scope']) != required:
+    if not isinstance(version.get('scope'), dict) or set(version['scope']) not in (required,required|{'simulation'}):
         raise ValueError('Bundle needs the complete calibration scope')
     s = version['scope']
+    if 'simulation' in s and s['simulation'] is not True:
+        raise ValueError('Invalid simulation scope flag')
     if s['objective'] not in ('10x', '50x') or s['material'] != 'graphite' or not str(s['camera_setup']).strip():
         raise ValueError('Unsupported calibration scope')
     Settings(objective=s['objective'], pixel_um=s['pixel_um']).validate()

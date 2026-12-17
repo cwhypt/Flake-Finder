@@ -149,7 +149,8 @@ def set_sample_info(project, sample_group, material, oxide_nm, screening="rhombo
 def active_profile(project=None, record=None):
     """The camera profile: the project's own ('screening_profile' dict), else configs/manual/rhombo_local.json, else {}."""
     inline = project.data.get("screening_profile") if project is not None else None
-    profile = validate_profile(inline) if inline else (load_profile(LOCAL_PROFILE) if LOCAL_PROFILE.is_file() else {})
+    profile = {} if project is not None and project.data.get('simulation') else (
+        validate_profile(inline) if inline else (load_profile(LOCAL_PROFILE) if LOCAL_PROFILE.is_file() else {}))
     if project is not None and record is not None:
         from .colourcal import resolve
         profile = resolve(project, record, profile)
