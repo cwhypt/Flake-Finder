@@ -105,6 +105,20 @@ class CatalogueTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'project/assets'):
             export(self.project,self.project.path.parent)
 
+    def test_chip_notes_are_exported_like_the_originals_notes_file(self):
+        from flakeid.manual import chipnotes
+        export(self.project,self.folder/'without',[self.target['id']])
+        self.assertFalse(list((self.folder/'without').glob('*_notes.json')))
+        chipnotes.save(self.project,'wafer A',dict(batch='HOPG 12',exfoliation='blue tape, 60 C',notes=' cracked corner '))
+        self.detail['flake_association']['status']='confirmed'
+        output=self.folder/'with_notes'
+        export(self.project,output,[self.target['id']])
+        written=json.loads((output/'wafer A_notes.json').read_text(encoding='utf8'))
+        self.assertEqual((written['batch'],written['exfoliation'],written['notes'],written['chip']),
+                         ('HOPG 12','blue tape, 60 C','cracked corner','wafer A'))
+        manifest=json.loads((output/'manifest.json').read_text(encoding='utf8'))
+        self.assertIn('wafer A_notes.json',[f['path'] for f in manifest['files']])
+
     def test_exported_viewer_has_the_original_keys_and_valid_scripts(self):
         import re, shutil, subprocess
         self.detail['flake_association']['status']='confirmed'

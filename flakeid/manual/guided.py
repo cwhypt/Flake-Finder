@@ -155,6 +155,16 @@ class GuidedSession:
             ttk.Label(row, text=label, width=16).pack(side='left')
             control = ttk.Combobox(row, textvariable=variable, values=choices, state='readonly') if choices else ttk.Entry(row, textvariable=variable)
             control.pack(side='left', fill='x', expand=True)
+        from . import chipnotes
+        saved = chipnotes.get(app.project, self.sample.get()) or chipnotes.previous(app.project, self.sample.get())
+        self.chip_notes = {}
+        ttk.Label(self.body, text='样品备注（选填，同原版的 Chip notes；会随结果导出为 <样品>_notes.json）').pack(anchor='w', pady=(10, 0))
+        for key, label in [('batch', '晶体 / 批次'), ('exfoliation', '剥离（胶带、温度、方法、日期）'), ('notes', '其他备注')]:
+            row = ttk.Frame(self.body, padding=(0, 4))
+            row.pack(fill='x')
+            ttk.Label(row, text=label, width=16).pack(side='left')
+            self.chip_notes[key] = tk.StringVar(value=saved.get(key, ''))
+            ttk.Entry(row, textvariable=self.chip_notes[key]).pack(side='left', fill='x', expand=True)
         self.action('使用这些设置 →', self.save_setup)
 
     def save_setup(self):
@@ -165,6 +175,8 @@ class GuidedSession:
             raise ValueError('请填写样品名称')
         set_sample_info(app.project, self.sample.get().strip(), self.material.get(), float(self.oxide.get()),
                         'rhombo' if app.sample_rhombo.get() else 'off')
+        from . import chipnotes
+        chipnotes.save(app.project, self.sample.get().strip(), {k: v.get() for k, v in self.chip_notes.items()})
         app.group.set(self.sample.get().strip())
         app.sample_material.set(self.material.get())
         app.sample_oxide.delete(0, 'end')

@@ -194,6 +194,12 @@ def export(project, output, target_ids=None, data_subdir=''):
     todo=[dict(target_id=r['id'],name=r['name'],sample_group=r['sample_group'],objective=item['objective'],retake_reason=reasons.get(item['state'],item['state']))
           for r in rows for item in r['checklist'] if item['state']!='captured']
     csv_table(data/'retake.csv',todo,['target_id','name','sample_group','objective','retake_reason'])
+    from . import chipnotes
+    for group in sorted({r['sample_group'] for r in rows if r['sample_group']}):          # the original's <chip>_notes.json
+        notes = chipnotes.get(project, group)
+        if notes:
+            safe = ''.join(c if c.isalnum() or c in '._- ' else '_' for c in group).strip() or 'chip'
+            write_json(data/(safe+'_notes.json'), notes)
     write_json(data/'table-mapping.json',mapping)
     write_json(output/'catalogue.json',dict(schema_version=1, targets=rows,images=image_rows,
                simulation=bool(project.data.get('simulation')),simulation_warning=project.data.get('simulation_warning'),

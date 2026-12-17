@@ -230,6 +230,18 @@ class GuidedTests(unittest.TestCase):
         self.assertEqual(guide.stage, 'connect')
         self.assertFalse(self.app.running)
 
+    def test_setup_suggests_the_previous_chips_notes_and_saves_the_new_ones(self):
+        from flakeid.manual import chipnotes
+        self.app.project.data.update(simulation=False)
+        chipnotes.save(self.app.project, 'older chip', dict(batch='B7', exfoliation='tape'))
+        guide = self.app.start_flow()
+        self.assertEqual(guide.stage, 'setup')
+        self.assertEqual((guide.chip_notes['batch'].get(), guide.chip_notes['exfoliation'].get()), ('B7', 'tape'))
+        guide.chip_notes['notes'].set('cracked corner')
+        guide.act()
+        self.assertEqual(chipnotes.get(self.app.project, guide.sample.get())['notes'], 'cracked corner')
+        self.assertEqual(chipnotes.get(self.app.project, 'older chip')['batch'], 'B7')
+
     def test_secondary_window_replaces_guide_and_returns_its_grab(self):
         from types import SimpleNamespace
         guide = self.app.start_flow()
