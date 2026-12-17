@@ -1,0 +1,552 @@
+"""Task-oriented presentation of the manual workstation's existing project tools."""
+from pathlib import Path
+import tkinter as tk
+from tkinter import ttk
+
+from .mapworkbench import MapWorkbench
+
+
+def appearance(root):
+    """Reuse the original application's bundled violet Sun Valley theme and icon."""
+    scope = Path(__file__).resolve().parents[1] / 'scope'
+    try:
+        root.tk.call('source', str(scope / 'theme_sv' / 'sv.tcl'))
+        ttk.Style(root).theme_use('sun-valley-light')
+        root.tk.call('configure_colors')
+    except tk.TclError:
+        pass
+    try:
+        root._manual_icon = tk.PhotoImage(master=root, file=str(scope / 'assets' / 'logo_64.png'))
+        root.iconphoto(True, root._manual_icon)
+    except tk.TclError:
+        pass
+    root.option_add('*Font', ('Microsoft YaHei UI', 10))
+
+
+class Workspace(MapWorkbench):
+    """Keep algorithms and saved project format; expose daily tasks before expert tools."""
+
+    def __init__(self, root):
+        super().__init__(root)
+        self.ui_ready = False
+        root.title('Flake Finder · 手动显微镜')
+        root.geometry('1360x900')
+        root.minsize(1100, 740)
+        self.advanced = tk.BooleanVar(value=False)
+        self.setup_open = tk.BooleanVar(value=True)
+        self.map_tools_open = tk.BooleanVar(value=False)
+        # Existing widgets remain the source of selections and callback state.
+        # Tk permits geometry management inside a descendant of a widget's parent.
+        panel_children = list(self.panel.winfo_children())
+        group_row = next(w for w in panel_children if any(
+            isinstance(c, ttk.Entry) for c in w.winfo_children()))
+        infer = next(w for w in panel_children if isinstance(w, ttk.Checkbutton))
+        for child in panel_children:
+            child.pack_forget()
+        self.panel.configure(width=400)
+        self.panel.pack_propagate(False)
+        self._sidebar_scroll()
+        self.expert_tabs = [key for key in self.tabs.tabs()
+                            if key not in (str(self.run_tab), str(self.map_tab))]
+        self.expert_names = dict(zip(self.expert_tabs, ['识别参数', '区域编辑', '跨倍率配准', '台阶分析']))
+        for key in self.expert_tabs:
+            self.tabs.hide(key)
+        self.tabs.tab(self.run_tab, text='采集')
+        self.tabs.tab(self.map_tab, text='地图')
+        self._header()
+        self._run_page()
+        self._map_page()
+        self._library(group_row, infer)
+        self._viewer()
+        self._parameter_labels()
+        self.ui_ready = True
+        self.tabs.select(self.run_tab)
+        self.status.set('新建或打开项目；也可以导入现有照片试用。')
+        self.tabs.bind('<<NotebookTabChanged>>', self.page_changed, add='+')
+        root.bind('<Control-o>', lambda event: self.open_project())
+        root.bind('<Control-s>', lambda event: self.save_project())
+        root.bind('<Control-i>', lambda event: self.import_photos())
+        root.bind('<Control-0>', lambda event: self.fit_view())
+        self.update_run_state()
+
+    def _sidebar_scroll(self):
+        self.sidebar_canvas = tk.Canvas(self.panel, highlightthickness=0, borderwidth=0)
+        scroll = ttk.Scrollbar(self.panel, orient='vertical', command=self.sidebar_canvas.yview)
+        scroll.pack(side='right', fill='y')
+        self.sidebar_canvas.pack(side='left', fill='both', expand=True)
+        self.sidebar_canvas.configure(yscrollcommand=scroll.set)
+        self.sidebar_window = self.sidebar_canvas.create_window(0, 0, anchor='nw', window=self.tabs)
+        self.tabs.lift(self.sidebar_canvas)
+        self.sidebar_canvas.bind('<Configure>', self.resize_sidebar)
+        self.root.bind('<MouseWheel>', self.scroll_sidebar, add='+')
+
+    def resize_sidebar(self, event=None):
+        if not hasattr(self, 'sidebar_window'):
+            return
+        selected = self.tabs.select()
+        requested = self.root.nametowidget(selected).winfo_reqheight() + 60 if selected else 800
+        height = max(self.sidebar_canvas.winfo_height(), requested)
+        self.sidebar_canvas.itemconfigure(self.sidebar_window,
+                                         width=self.sidebar_canvas.winfo_width(), height=height)
+        self.sidebar_canvas.configure(scrollregion=(0, 0, self.sidebar_canvas.winfo_width(), height))
+
+    def scroll_sidebar(self, event):
+        widget = event.widget
+        if widget.winfo_class() == 'TCombobox':
+            return
+        while widget is not None:
+            if widget == self.panel:
+                self.sidebar_canvas.yview_scroll(-1 if event.delta > 0 else 1, 'units')
+                return 'break'
+            widget = getattr(widget, 'master', None)
+
+    def _header(self):
+        header = ttk.Frame(self.root, padding=(14, 8))
+        header.pack(side='top', fill='x', before=self.panel)
+        ttk.Label(header, text='Flake Finder', font=('Segoe UI', 16, 'bold')).pack(side='left', padx=(0, 18))
+        for title, action in [('新建项目', self.new_project), ('打开项目', self.open_project),
+                              ('导入照片', self.import_photos), ('保存', self.save_project)]:
+            ttk.Button(header, text=title, command=action).pack(side='left', padx=3)
+        ttk.Checkbutton(header, text='高级工具', variable=self.advanced,
+                        command=self.toggle_advanced).pack(side='right')
+        self.project_caption = tk.StringVar(value='尚未打开项目')
+        ttk.Label(header, textvariable=self.project_caption).pack(side='right', padx=12)
+
+    def _section(self, parent, title):
+        box = ttk.LabelFrame(parent, text=title, padding=8)
+        box.pack(fill='x', pady=(0, 8))
+        return box
+
+    def _run_page(self):
+        for child in self.run_tab.winfo_children():
+            child.pack_forget()
+        self.phase = tk.StringVar()
+        self.next_step = tk.StringVar()
+        ttk.Label(self.run_tab, textvariable=self.phase,
+                  font=('Microsoft YaHei UI', 14, 'bold')).pack(fill='x', pady=(4, 5))
+        ttk.Label(self.run_tab, textvariable=self.next_step, wraplength=355,
+                  justify='left').pack(fill='x', pady=(0, 8))
+        self.setup_toggle = ttk.Button(self.run_tab, text='采集设置 ▾', command=self.toggle_setup)
+        self.setup_toggle.pack(fill='x', pady=(0, 5))
+        self.setup_box = ttk.Frame(self.run_tab, padding=(6, 0, 6, 5))
+        self.setup_box.pack(fill='x', after=self.setup_toggle)
+        row = ttk.Frame(self.setup_box)
+        row.pack(fill='x', pady=2)
+        ttk.Label(row, text='样品名称', width=10).pack(side='left')
+        ttk.Entry(row, textvariable=self.group).pack(side='left', fill='x', expand=True)
+        row = ttk.Frame(self.setup_box)
+        row.pack(fill='x', pady=2)
+        ttk.Label(row, text='探索倍率', width=10).pack(side='left')
+        self.explore_lens = ttk.Combobox(row, values=['5x', '10x'], width=6, state='readonly')
+        self.explore_lens.set('10x')
+        self.explore_lens.pack(side='left')
+        self.explore_lens.bind('<<ComboboxSelected>>', self.exploration_changed, add='+')
+        self.explore_lens.bind('<MouseWheel>', lambda event: 'break')
+        ttk.Button(self.setup_box, text='选择相机存图文件夹…', command=self.choose_folder).pack(fill='x', pady=3)
+        ttk.Label(self.setup_box, textvariable=self.folder, wraplength=345).pack(fill='x')
+        ttk.Checkbutton(self.setup_box, text='启动时也导入文件夹中已有照片',
+                        variable=self.include_old).pack(anchor='w')
+        row = ttk.Frame(self.run_tab)
+        row.pack(fill='x', pady=(0, 6))
+        self.begin_button = ttk.Button(row, text='开始采集', style='Accent.TButton', command=self.begin_capture)
+        self.begin_button.pack(side='left', fill='x', expand=True)
+        self.pause_button = ttk.Button(row, text='暂停', command=self.pause_run)
+        self.pause_button.pack(side='left', padx=4)
+        self.stop_button = ttk.Button(row, text='结束', command=self.stop_run)
+        self.stop_button.pack(side='left')
+        self.progress.pack(in_=self.run_tab, fill='x', pady=(0, 5))
+        lens_row = ttk.Frame(self.run_tab)
+        lens_row.pack(fill='x', pady=(0, 8))
+        ttk.Label(lens_row, text='实际拍摄倍率').pack(side='left')
+        self.capture_lens = ttk.Combobox(lens_row, values=['5x', '10x', '20x', '50x', '100x'], width=8, state='readonly')
+        self.capture_lens.set('10x')
+        self.capture_lens.pack(side='right')
+        self.capture_lens.bind('<<ComboboxSelected>>', lambda event: self.update_run_state())
+        self.capture_lens.bind('<MouseWheel>', lambda event: 'break')
+        candidates = self._section(self.run_tab, '1  找到感兴趣的 flake')
+        self.candidate_section = candidates
+        self.proposals.pack(in_=candidates, fill='x')
+        self.proposals.lift(candidates)
+        self.proposals.configure(height=3)
+        self.proposals.heading('#0', text='候选')
+        self.proposals.heading('area', text='面积 / px')
+        self.proposals.heading('contrast', text='对比度')
+        self.candidate_hint = tk.StringVar(value='点击“识别候选”分析当前照片。')
+        ttk.Label(candidates, textvariable=self.candidate_hint, wraplength=315).pack(fill='x', pady=3)
+        self.proposals.column('#0', width=120, minwidth=70)
+        self.proposals.column('area', width=90, minwidth=60)
+        self.proposals.column('contrast', width=90, minwidth=60)
+        self.proposals.bind('<Double-Button-1>', self.inspect_proposal)
+        self.proposals.bind('<<TreeviewSelect>>', lambda event: self.update_run_state(), add='+')
+        self.keep_button = ttk.Button(candidates, text='保留候选 → 拍摄这个 flake',
+                                      style='Accent.TButton', command=self.keep_proposal)
+        self.keep_button.pack(fill='x', pady=(5, 0))
+        details = self._section(self.run_tab, '2  切换物镜，拍摄同一个 flake')
+        self.detail_section = details
+        row = ttk.Frame(details)
+        row.pack(fill='x')
+        self.flake_choice = ttk.Combobox(row, state='readonly', width=20)
+        self.flake_choice.pack(side='left', fill='x', expand=True)
+        self.use_button = ttk.Button(row, text='选用', command=self.use_flake)
+        self.use_button.pack(side='right', padx=(4, 0))
+        ttk.Label(details, textvariable=self.flake_label, wraplength=335).pack(fill='x', pady=4)
+        photo_tabs = self.pending.master
+        photo_tabs.pack(in_=details, fill='x')
+        photo_tabs.lift(details)
+        photo_tabs.tab(self.pending, text='待确认照片')
+        photo_tabs.tab(self.flake_photos, text='当前 flake 照片')
+        self.pending.configure(height=3, width=30)
+        self.flake_photos.configure(height=3, width=30)
+        row = ttk.Frame(details)
+        row.pack(fill='x', pady=(4, 0))
+        self.accept_button = ttk.Button(row, text='属于此 flake', command=lambda: self.review_photo(True))
+        self.accept_button.pack(side='left', fill='x', expand=True)
+        self.reject_button = ttk.Button(row, text='不属于', command=lambda: self.review_photo(False))
+        self.reject_button.pack(side='left', padx=(4, 0))
+        self.return_button = ttk.Button(self.run_tab, text='3  拍完了，继续探索 →', command=self.continue_exploring)
+        self.return_button.pack(fill='x')
+        ttk.Button(self.run_tab, text='查看运行记录', command=self.show_log).pack(anchor='e', pady=(6, 0))
+
+    def _map_page(self):
+        self.map_children = list(self.map_tab.winfo_children())
+        for child in self.map_children:
+            child.pack_forget()
+        ttk.Label(self.map_tab, text='探索过哪里，flake 在哪里',
+                  font=('Microsoft YaHei UI', 13, 'bold')).pack(anchor='w', pady=7)
+        ttk.Label(self.map_tab, text='新探索照片会自动尝试拼接。无法连接的区域单独保存。',
+                  wraplength=355).pack(fill='x', pady=(0, 10))
+        self.component_choice.pack(fill='x')
+        self.component_choice.configure(width=30)
+        row = ttk.Frame(self.map_tab)
+        row.pack(fill='x', pady=6)
+        ttk.Button(row, text='查看地图', command=self.show_map).pack(side='left')
+        ttk.Button(row, text='整理已导入的探索照片', command=self.locate_group).pack(side='right')
+        ttk.Label(self.map_tab, textvariable=self.map_status, wraplength=355).pack(fill='x', pady=5)
+        self.map_targets.pack(fill='both', expand=True, pady=6)
+        self.map_targets.column('#0', width=130, minwidth=80)
+        self.map_targets.column('photos', width=180, minwidth=100)
+        self.map_targets.heading('#0', text='Flake')
+        self.map_targets.heading('photos', text='已确认的照片倍率')
+        ttk.Button(self.map_tab, text='拍摄选中的 flake →', command=self.use_map_target).pack(fill='x', pady=4)
+        ttk.Button(self.map_tab, text='导出地图图片…', command=self.export_map).pack(fill='x')
+        self.map_tools_toggle = ttk.Button(self.map_tab, text='修正拼接位置 ▸', command=self.toggle_map_tools)
+        self.map_tools_toggle.pack(fill='x', pady=10)
+        self.map_tools = ttk.Frame(self.map_tab)
+        self.map_reference.pack(in_=self.map_tools, fill='x')
+        self.map_reference.lift(self.map_tools)
+        self.map_reference.configure(width=30)
+        ttk.Button(self.map_tools, text='拖动图片 / 选择对应点…', command=self.open_alignment).pack(fill='x', pady=4)
+        ttk.Button(self.map_tools, text='重新定位当前照片', command=self.locate_current).pack(fill='x')
+        ttk.Button(self.map_tools, text='确认自动位置', command=self.confirm_placement).pack(fill='x', pady=4)
+        ttk.Button(self.map_tools, text='将当前分支独立成图', command=self.detach_current).pack(fill='x')
+        offset_row = next(w for w in self.map_children if any(
+            isinstance(c, ttk.Entry) for c in w.winfo_children()))
+        offset_row.pack(in_=self.map_tools, fill='x', pady=4)
+        offset_row.lift(self.map_tools)
+        for child in offset_row.winfo_children():
+            if isinstance(child, ttk.Label):
+                child.configure(text='偏移 X / px:' if child.cget('text') == 'Origin offset X:' else 'Y:')
+        ttk.Button(self.map_tools, text='按像素偏移放置', command=self.place_offset).pack(fill='x')
+
+    def _library(self, group_row, infer):
+        self.library_tab = ttk.Frame(self.tabs, padding=10)
+        self.tabs.add(self.library_tab, text='照片')
+        ttk.Label(self.library_tab, text='项目照片', font=('Microsoft YaHei UI', 13, 'bold')).pack(anchor='w')
+        ttk.Label(self.library_tab, text='点击照片查看；导入时默认从文件名读取倍率。', wraplength=350).pack(fill='x', pady=7)
+        ttk.Button(self.library_tab, text='导入照片…  Ctrl+I', command=self.import_photos).pack(fill='x', pady=5)
+        self.files.pack(in_=self.library_tab, fill='both', expand=True)
+        self.files.lift(self.tabs)
+        self.files.configure(width=30)
+        group_row.pack(in_=self.library_tab, fill='x', pady=8)
+        group_row.lift(self.tabs)
+        for child in group_row.winfo_children():
+            if isinstance(child, ttk.Label):
+                child.configure(text='样品分组')
+        infer.configure(text='从文件名前缀读取倍率（如 50x …）')
+        infer.pack(in_=self.library_tab, anchor='w')
+        infer.lift(self.tabs)
+        ttk.Button(self.library_tab, text='分析当前照片', command=self.analyze_photo).pack(fill='x', pady=8)
+
+    def _viewer(self):
+        view = self.canvas.master
+        self.canvas.grid_configure(row=1)
+        for child in view.winfo_children():
+            if isinstance(child, ttk.Scrollbar):
+                child.grid_configure(row=2 if str(child.cget('orient')) == 'horizontal' else 1)
+        view.rowconfigure(0, weight=0)
+        view.rowconfigure(1, weight=1)
+        toolbar = ttk.Frame(view, padding=(10, 5))
+        toolbar.grid(row=0, column=0, columnspan=2, sticky='ew')
+        self.image_caption = tk.StringVar(value='图像预览')
+        ttk.Label(toolbar, textvariable=self.image_caption).pack(side='left')
+        self.view_buttons = []
+        for text, action in [('适应窗口', self.fit_view), ('1:1', self.actual_size),
+                             ('原图', lambda: self.show(self.image)), ('识别候选', self.analyze_photo)]:
+            button = ttk.Button(toolbar, text=text, command=action)
+            button.pack(side='right', padx=2)
+            self.view_buttons.append(button)
+        self.canvas.configure(background='#202027')
+        self.canvas.bind('<ButtonPress-2>', lambda e: self.canvas.scan_mark(e.x, e.y))
+        self.canvas.bind('<B2-Motion>', lambda e: self.canvas.scan_dragto(e.x, e.y, gain=1))
+        self.canvas.bind('<ButtonPress-3>', lambda e: self.canvas.scan_mark(e.x, e.y))
+        self.canvas.bind('<B3-Motion>', lambda e: self.canvas.scan_dragto(e.x, e.y, gain=1))
+        self.welcome = ttk.Frame(self.canvas, padding=32)
+        self.welcome.place(relx=.5, rely=.5, anchor='center')
+        ttk.Label(self.welcome, text='开始一次手动探索', font=('Microsoft YaHei UI', 20, 'bold')).pack(pady=(0, 14))
+        ttk.Label(self.welcome, text='移动、对焦、拍照由你完成。\n这里帮你整理照片、寻找 flake 和记录探索地图。',
+                  justify='center').pack(pady=(0, 18))
+        ttk.Button(self.welcome, text='新建项目，开始采集', style='Accent.TButton', command=self.new_project).pack(fill='x', pady=4)
+        ttk.Button(self.welcome, text='打开已有项目', command=self.open_project).pack(fill='x', pady=4)
+        ttk.Button(self.welcome, text='先用现有照片试一试', command=self.import_photos).pack(fill='x', pady=4)
+        ttk.Label(view, text='滚轮缩放 · 右键或中键拖动画面 · 双击候选查看 · Ctrl+0 适应窗口',
+                  padding=5).grid(row=3, column=0, columnspan=2, sticky='w')
+
+    def _parameter_labels(self):
+        names = dict(objective='照片倍率', pixel_um='像素尺寸 / µm（可留空）', min_contrast='最小 RGB 对比度',
+                     min_area_px='最小候选面积 / px', background_sigma_px='背景平滑范围 / px',
+                     noise_sigma='噪声排除倍数', smooth_sigma_px='图像平滑 / px', border_px='忽略边缘宽度 / px')
+        analyze = self.root.nametowidget(self.expert_tabs[0])
+        for row in analyze.winfo_children():
+            for child in row.winfo_children():
+                if isinstance(child, ttk.Label) and child.cget('text') in names:
+                    child.configure(text=names[child.cget('text')], width=25)
+        labels = {
+            'Load settings': '加载识别参数…', 'Save settings': '保存识别参数…',
+            'Stitch all selected photos...': '将列表中全部照片拼接并导出…',
+            'Preview candidates on current photo': '识别当前照片中的候选',
+            'Export current analysis...': '导出当前分析结果…',
+            'Show original': '查看原图', 'Show contrast heatmap': '查看对比度热图',
+            'Fit image': '适应窗口', 'Clear substrate ROI': '清除基底参考区域',
+        }
+        for child in analyze.winfo_children():
+            if isinstance(child, ttk.Button):
+                child.configure(text=labels.get(child.cget('text'), child.cget('text')))
+            elif isinstance(child, ttk.Label):
+                if str(child.cget('text')).startswith('pixel_um:'):
+                    child.configure(text='未标定时，像素尺寸可留空。\n对比度越低，越容易检出弱对比目标，也更容易误检。\n背景平滑范围通常应大于 flake 的尺寸。', wraplength=330)
+                elif str(child.cget('text')).startswith('Drag on ORIGINAL'):
+                    child.configure(text='需要指定基底时：切换到“区域编辑”，在原图中框选裸基底。\n不同区域无法可靠连接时会分别成图。\n候选和台阶提议需要人工检查。', wraplength=330)
+
+    def toggle_advanced(self):
+        for key in self.expert_tabs:
+            if self.advanced.get():
+                self.tabs.add(key, text=self.expert_names[key])
+            else:
+                self.tabs.hide(key)
+        for key in (self.run_tab, self.map_tab, self.library_tab):
+            if self.advanced.get():
+                self.tabs.hide(key)
+            else:
+                self.tabs.add(key)
+        self.tabs.select(self.expert_tabs[0] if self.advanced.get() else self.run_tab)
+        self.sidebar_canvas.yview_moveto(0)
+        self.root.after_idle(self.resize_sidebar)
+
+    def toggle_setup(self):
+        self.setup_open.set(not self.setup_open.get())
+        if self.setup_open.get():
+            self.setup_box.pack(fill='x', after=self.setup_toggle)
+        else:
+            self.setup_box.pack_forget()
+        self.setup_toggle.configure(text='采集设置 ' + ('▾' if self.setup_open.get() else '▸'))
+        self.root.after_idle(self.resize_sidebar)
+
+    def toggle_map_tools(self):
+        self.map_tools_open.set(not self.map_tools_open.get())
+        if self.map_tools_open.get():
+            self.map_tools.pack(fill='x', after=self.map_tools_toggle)
+        else:
+            self.map_tools.pack_forget()
+        self.root.after_idle(self.resize_sidebar)
+
+    def exploration_changed(self, event=None):
+        if not self.active_target:
+            self.capture_lens.set(self.explore_lens.get())
+        self.update_run_state()
+
+    def begin_capture(self):
+        if self.busy:
+            return
+        if self.project is None:
+            self.new_project()
+        if self.project is None:
+            return
+        if not self.group.get().strip():
+            if not self.setup_open.get():
+                self.toggle_setup()
+            self.next_step.set('请先填写样品名称，用来区分不同芯片。')
+            return
+        if not self.folder.get().strip():
+            self.choose_folder()
+        if not self.folder.get().strip():
+            return
+        self.start_run()
+        if self.running and not self.paused and self.setup_open.get():
+            self.toggle_setup()
+
+    def import_photos(self):
+        if self.busy:
+            return
+        if self.project is None:
+            self.new_project()
+        if self.project is not None:
+            self.tabs.select(self.library_tab)
+            self.open()
+
+    def analyze_photo(self):
+        if self.image is None or self.busy:
+            return
+        self.tabs.select(self.run_tab)
+        self.preview()
+
+    def fit_view(self):
+        if hasattr(self, 'display_image') and self.image is not None and not self.busy:
+            self.show(self.display_image)
+
+    def actual_size(self):
+        if hasattr(self, 'display_image') and self.image is not None and not self.busy:
+            self.show(self.display_image, 1)
+
+    def show(self, bgr, scale=None):
+        super().show(bgr, scale)
+        if bgr is not None and hasattr(self, 'welcome'):
+            self.welcome.place_forget()
+            label = '探索地图' if self.map_result is not None else (
+                self.project.image(self.current_id)['name'] if self.project and self.current_id
+                else Path(getattr(self, 'current_path', '')).name)
+            self.image_caption.set(label + '  ·  %.0f%%' % (100 / self.display_factor[0]))
+
+    def attach_project(self, project):
+        super().attach_project(project)
+        if getattr(self, 'ui_ready', False):
+            if self.image is None:
+                self.welcome.place(relx=.5, rely=.5, anchor='center')
+            self.update_run_state()
+
+    def select(self, event=None):
+        super().select(event)
+        if getattr(self, 'ui_ready', False) and self.image is not None:
+            self.status.set('滚轮缩放，右键拖动；点击“识别候选”寻找 flake。区域标注位于高级工具。')
+            self.update_run_state()
+
+    def populate_proposals(self, rows=None):
+        super().populate_proposals(rows)
+        if not hasattr(self, 'candidate_hint'):
+            return
+        for index, proposal in enumerate(self.proposal_rows):
+            self.proposals.item(str(index), text='候选 %s' % proposal['candidate_id'])
+        analyzed = self.latest_detection is not None or self.preview_result is not None or (
+            self.project and self.current_id and 'detection_proposals' in self.project.image(self.current_id))
+        self.candidate_hint.set('找到 %d 个候选，点击查看后保留。' % len(self.proposal_rows)
+                                if self.proposal_rows else ('未找到候选，可到高级工具调整识别参数。' if analyzed
+                                                         else '点击图像上方“识别候选”开始分析。'))
+
+    def refresh_map_choices(self):
+        super().refresh_map_choices()
+        if not getattr(self, 'ui_ready', False):
+            return
+        observation = self.project.data.get('local_map', {}).get('observations', {}).get(self.current_id, {}) if self.project else {}
+        descriptions = {
+            'new_component': '这是一个新区域的起点。继续拍摄有重叠的相邻视野即可扩展地图。',
+            'unconnected': '尚未找到可靠重叠，已保留为独立区域。可补拍过渡视野或手动修正。',
+            'conflict': '多张参考图的位置存在冲突，请检查拼接后手动修正。',
+            'located': '已找到重叠视野并加入地图，请检查拼接接缝。',
+            'revisit': '这张照片与已探索视野基本重合，已记录为回访。',
+            'manual': '已使用人工指定的位置。',
+            'stale': '图片分组或排除区域已更改，请重新定位。',
+            'already_placed': '已保留之前确定的位置。',
+        }
+        self.map_status.set(descriptions.get(observation.get('status'), '新探索照片会自动定位；已有照片可点击“整理”。'))
+
+    def handle_result(self, kind, result):
+        handled = super().handle_result(kind, result)
+        if getattr(self, 'ui_ready', False):
+            if kind == 'map_preview':
+                self.status.set('当前区域共 %d 个视野。黄色边框为选中视野；双击 flake 标记可选用。' % len(result['tiles']))
+                for item in self.map_targets.get_children():
+                    if self.map_targets.item(item, 'values') == ('none confirmed',):
+                        self.map_targets.item(item, values=('暂无',))
+            elif kind == 'preview':
+                self.status.set('找到 %d 个候选。点击候选查看，保留后在当前位置切换物镜拍照。' % len(result['candidates']))
+            self.update_run_state()
+        return handled
+
+    def start_roi(self, event):
+        # Browsing or panning never creates an analysis region implicitly.
+        if hasattr(self, 'library_tab') and self.tabs.select() != str(self.regions_tab):
+            return
+        super().start_roi(event)
+
+    def update_run_state(self):
+        super().update_run_state()
+        if not getattr(self, 'ui_ready', False):
+            return
+        target = next((c for c in self.project.data['candidates'] if c['id'] == self.active_target), None) if self.project else None
+        if not self.project:
+            phase, hint = '欢迎使用', '先新建或打开项目。没有新照片也可以导入现有照片试用。'
+        elif self.busy:
+            phase, hint = '正在处理照片…', '处理完成后即可继续选择候选和检查照片。'
+        elif self.running and self.paused:
+            phase, hint = '采集已暂停', '点击“继续采集”恢复接收相机文件夹中的照片。'
+        elif target:
+            phase, hint = '拍摄 ' + target['name'], '手动切换物镜并同步下方倍率，对焦拍照；检查新照片后确认归属。'
+        elif self.running:
+            phase, hint = '正在探索 · ' + self.capture_lens.get(), '手动移动、对焦并保存照片。新照片会自动识别；选中候选后点击“保留”。'
+        else:
+            phase, hint = '准备探索', '选择相机存图文件夹并开始采集，或从“照片”导入已有图片后点击“识别候选”。'
+        self.phase.set(phase)
+        self.next_step.set(hint)
+        self.flake_label.set('当前：' + (target['name'] if target else '尚未选定 flake'))
+        self.project_caption.set(self.project.path.stem + ' · 自动保存' if self.project else '尚未打开项目')
+        self.begin_button.configure(text='继续采集' if self.running and self.paused else ('采集中' if self.running else '开始采集'))
+        enabled = lambda widget, value: widget.configure(state='normal' if value else 'disabled')
+        enabled(self.begin_button, not self.busy and (not self.running or self.paused))
+        enabled(self.pause_button, self.running and not self.paused)
+        enabled(self.stop_button, self.running)
+        enabled(self.keep_button, not self.busy and self.project is not None and bool(self.proposals.selection()))
+        enabled(self.use_button, not self.busy and bool(self.run_target_ids))
+        enabled(self.return_button, not self.busy and target is not None)
+        association = self.project.image(self.current_id).get('flake_association', {}) if self.project and self.current_id else {}
+        reviewable = bool(self.pending.curselection()) or association.get('status') == 'pending'
+        enabled(self.accept_button, not self.busy and reviewable)
+        enabled(self.reject_button, not self.busy and reviewable)
+        # Empty sessions should offer a starting point, rather than empty tables.
+        for section, visible in ((self.candidate_section, self.image is not None),
+                                 (self.detail_section, bool(self.run_target_ids or self.pending_ids))):
+            if visible and not section.winfo_manager():
+                section.pack(fill='x', pady=(0, 8), before=self.return_button)
+            elif not visible and section.winfo_manager():
+                section.pack_forget()
+        for button in self.view_buttons:
+            enabled(button, self.image is not None and not self.busy)
+        self.root.after_idle(self.resize_sidebar)
+
+    def page_changed(self, event=None):
+        if not self.ui_ready:
+            return
+        selected = self.tabs.select()
+        if self.advanced.get() and selected not in self.expert_tabs:
+            # Actions such as selecting a map flake return to the daily workspace.
+            self.advanced.set(False)
+            self.toggle_advanced()
+            self.tabs.select(selected)
+        elif not self.advanced.get() and selected in self.expert_tabs:
+            self.advanced.set(True)
+            self.toggle_advanced()
+            self.tabs.select(selected)
+        self.sidebar_canvas.yview_moveto(0)
+        self.root.after_idle(self.resize_sidebar)
+        if self.tabs.select() == str(self.map_tab) and self.map_result is None and not self.busy:
+            self.show_map()
+        elif self.tabs.select() == str(self.run_tab) and self.map_result is not None:
+            self.show(self.image)
+
+    def show_log(self):
+        popup = tk.Toplevel(self.root)
+        popup.title('运行记录')
+        popup.geometry('760x420')
+        text = tk.Text(popup, wrap='word', padx=12, pady=12)
+        text.pack(fill='both', expand=True)
+        text.insert('end', self.run_log.get('1.0', 'end'))
+        text.configure(state='disabled')
+        ttk.Button(popup, text='关闭', command=popup.destroy).pack(pady=8)

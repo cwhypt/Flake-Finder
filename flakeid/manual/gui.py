@@ -292,7 +292,8 @@ class Window:
 
 
 def run():
-    from .mapworkbench import MapWorkbench
+    from .workspace import Workspace, appearance
     root = tk.Tk()
-    MapWorkbench(root)
+    appearance(root)
+    Workspace(root)
     root.mainloop()
