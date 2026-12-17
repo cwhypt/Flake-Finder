@@ -25,7 +25,7 @@
 
 ## 先做（会影响结果可信度）
 
-1. **在 Windows 上手动走一遍界面。** 窗口测试（34 个，含逐步采集窗口、工作台、结果库）已在 Linux + Python 3.12 + tkinter + Xvfb（虚拟显示）下真实跑通，全部 174 个测试通过（`xvfb-run -a python -m unittest discover -s tests`；Debian/Ubuntu 需 `apt install python3-tk`）。但那只是代码层面的点击模拟，没有人眼看过布局、字体、高 DPI、Windows 7 / Python 3.8 的表现。请打开 `run_manual.bat`，检查采集设置、候选列表、结果库（含键盘）、两个导出按钮。
+1. **在 Windows 上手动走一遍界面。** 窗口测试（34 个，含逐步采集窗口、工作台、结果库）已在 Linux + Python 3.12 + tkinter + Xvfb（虚拟显示）下真实跑通，全部 177 个测试通过（`xvfb-run -a python -m unittest discover -s tests`；Debian/Ubuntu 需 `apt install python3-tk`）。但那只是代码层面的点击模拟，没有人眼看过布局、字体、高 DPI、Windows 7 / Python 3.8 的表现。请打开 `run_manual.bat`，检查采集设置、候选列表、结果库（含键盘）、两个导出按钮。
    已在 Linux 上验证：Python 3.8.20（numpy 1.24、OpenCV 4.8）下全部逻辑测试通过；17 张真实照片的完整流程（导入→10×/50× 分析→定位）无报错，每张约 3–5 秒（2560×1920）。Python 3.8 的 Tk 窗口测试没法在这里跑（独立构建的 Tk 在 Xvfb 下创建任意 ttk.Entry 即崩溃，与本项目无关），窗口代码在 3.12 + Tk 8.6 下测过。
 2. **实测各物镜 µm/px。** 没有 `pixel_um` 就不会排序，退回色块。测试里的 0.25/0.5 µm/px 只是占位。
 3. **本机 10× / 50× 颜色路径的层数准确度。** 现有 17 张照片里 10× 最强的片子只有约 1–2.5 层（离原路径 0.02–0.06），窗口（3–25 层）内没有片子，所以「选中」只在合成图上测过。需要已知层数（最好 AFM 或可靠的独立测量）的样本，用「颜色校准与诊断」建路径，并留出验证照片。
@@ -36,7 +36,7 @@
 
 - **核实与简化**：`flakeid/manual` 约 7900 行，大部分是界面与可选功能（批量重分析、重复合并、合成演示、结果库）。它们已与核心分开（有分层测试），不影响核心；真实使用一段时间后，把没人用的功能删掉，避免维护成本增长。
 - **地图桥接**：分阶段搜索不会保证发现「新照片同时连接两个远处区域」的情形；真实连续拍摄后评估，必要时把「已有多个独立区域」时的搜索改为每个区域至少抽查几张。
-- **上游同步**：upstream/main 比本分支多 3 个 PR（改了 `hundred.py` 的 `add_ir_views` 和扫描程序），试合并没有冲突；定期合并，注意 `hundred.analyse` 的新增可选参数（`pixel_um`、`model_features`、`seed_xy`）仍然默认保持原行为。
+- **上游同步**：本分支已基于 `afylab/Flake-Finder` 的 main（1f57a32）rebase，最近一次检查上游没有新提交。之后定期 `git fetch upstream` 并 rebase；注意 `hundred.analyse` 的可选参数（`pixel_um`、`model_features`、`seed_xy`）和 `add_ir_views` 的调用方式不要被覆盖。
 - **颜色漂移**：相机自动白平衡/色彩校正会让同一基底在不同照片间变色。目前只诊断不修正；若真实数据里经常超限，再考虑像用户的 UCSB 工具（`adapt_colour`）那样做显式颜色适配。
 - **`contrast.detect` 候选数**：`docs/target-microscope-photo-review.md` 里三张 50× 照片的候选数（305/378/679）与 OpenCV 5.1 上重跑结果（345/495/745）不同，需在用户机器上核对是否 OpenCV 版本所致。
 
