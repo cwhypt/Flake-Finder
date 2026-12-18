@@ -20,6 +20,72 @@ MODES = {'2560 × 1920 · MJPEG · 30 fps': (2560, 1920, 30, 'MJPG'),
          '1600 × 1200 · YUY2 · 5 fps': (1600, 1200, 5, 'YUY2')}
 
 
+class LivePhotoPane(PhotoPane):
+    """Fit follows the viewport until the operator explicitly zooms or selects 1:1.
+
+    Preserve camera aspect ratio: unused canvas is labelled outside the image,
+    rather than resembling an edge in the camera feed. Originals never change.
+    """
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.auto_fit = True
+        self.offset = (0, 0)
+        self.canvas.configure(background='#101018')
+        self.canvas.bind('<Configure>', self.resized)
+
+    def load(self, image, key, title, seed=None, boxes=None):
+        self.image, self.key, self.seed, self.boxes = image, key, seed, boxes or []
+        self.title.set(title)
+        if self.auto_fit:
+            self.fit()
+        else:
+            self.draw(self.scale)
+
+    def resized(self, event=None):
+        if self.image is not None:
+            if self.auto_fit:
+                self.fit()
+            else:
+                self.draw(self.scale)
+
+    def fit(self):
+        self.auto_fit = True
+        if self.image is not None:
+            h, w = self.image.shape[:2]
+            self.draw(min(max(1, self.canvas.winfo_width() - 2) / w,
+                          max(1, self.canvas.winfo_height() - 2) / h))
+            self.canvas.xview_moveto(0)
+            self.canvas.yview_moveto(0)
+
+    def render(self, scale):
+        self.auto_fit = False
+        self.draw(scale)
+
+    def draw(self, scale):
+        super().render(scale)
+        if self.image is None:
+            return
+        width, height = self.bitmap.width(), self.bitmap.height()
+        cw, ch = self.canvas.winfo_width(), self.canvas.winfo_height()
+        x, y = max(0, (cw - width) // 2), max(0, (ch - height) // 2)
+        self.offset = (x, y)
+        self.canvas.move('all', x, y)
+        self.canvas.create_rectangle(x, y, x + width, y + height, outline='#85859a', tags='image_boundary')
+        if x >= 32:
+            self.canvas.create_text(x // 2, ch // 2, text='图像外\n区域', fill='#b0b0c0', tags='outside_image')
+            self.canvas.create_text(x + width + (cw - x - width) // 2, ch // 2,
+                                    text='图像外\n区域', fill='#b0b0c0', tags='outside_image')
+        elif y >= 20:
+            self.canvas.create_text(cw // 2, y // 2, text='图像外区域', fill='#b0b0c0', tags='outside_image')
+            self.canvas.create_text(cw // 2, y + height + (ch - y - height) // 2,
+                                    text='图像外区域', fill='#b0b0c0', tags='outside_image')
+        self.canvas.configure(scrollregion=(0, 0, max(cw, width), max(ch, height)))
+
+    def zoom(self, event):
+        if self.image is not None:
+            self.render(self.scale * (1.25 if event.delta > 0 else .8))
+
+
 class CameraWindow:
     def __init__(self, app, centering=None, detail='50x'):
         """centering: None for the capture window; 'target' (centre the flake before the next objective) or 'return'
@@ -36,7 +102,6 @@ class CameraWindow:
         self.inbox = app.inbox
         self.camera, self.timer, self.closed = None, None, False
         self.last_stamp = None
-        self.view_size = None
         self.capture_error = None
         self.captured = False
         self.pending_path = None
@@ -83,7 +148,7 @@ class CameraWindow:
             self.nav.pack(side='right', fill='y', padx=(0, 8))
         self.border = tk.Frame(self.window, highlightthickness=5, highlightbackground=COLORS['red'])
         self.border.pack(fill='both', expand=True, padx=12)
-        self.pane = PhotoPane(self.border)
+        self.pane = LivePhotoPane(self.border)
         self.pane.pack(fill='both', expand=True)
         self.status = tk.StringVar(value='正在连接相机…可以随时取消。')
         self.status_label = ttk.Label(self.controls, textvariable=self.status, wraplength=950, padding=12)
@@ -220,7 +285,6 @@ class CameraWindow:
         self.pane.key = None
         self.pane.canvas.delete('all')
         self.last_stamp = None
-        self.view_size = None
         self.capture_error = None
         self.gate.reset()
         self.primary.configure(state='disabled')
@@ -302,18 +366,10 @@ class CameraWindow:
                 else:
                     self.skip_button.pack_forget()
                 if stamp != self.last_stamp:
-                    first = self.pane.image is None
-                    size = self.pane.canvas.winfo_width(), self.pane.canvas.winfo_height()
-                    fitted = self.view_size is not None and abs(self.pane.scale - min(
-                        max(200, self.view_size[0]) / frame.shape[1],
-                        max(200, self.view_size[1]) / frame.shape[0], 1)) < .001
                     if self.nav is not None:
                         boxes = boxes + self.nav.refresh(frame.shape)
                     self.pane.load(self.with_arrow(frame), 'live', '实时画面 · 方框为待检查候选，十字为视野中心 · 右键拖动',
                                    boxes=boxes, seed=(frame.shape[1] / 2, frame.shape[0] / 2))
-                    if first or fitted and size != self.view_size:
-                        self.pane.fit()
-                    self.view_size = size
                     self.last_stamp = stamp
                     self.update_focus(frame)
                 if (self.auto_capture.get() and self.confirmed.get() and stable and not holding
@@ -405,16 +461,8 @@ class CameraWindow:
             self.debug_view(frame, thumbnail(frame))
         self.primary.configure(state='normal' if self.confirmed.get() and state == 'centred' else 'disabled')
         if stamp != self.last_stamp:
-            first = self.pane.image is None
-            size = self.pane.canvas.winfo_width(), self.pane.canvas.winfo_height()
-            fitted = self.view_size is not None and abs(self.pane.scale - min(
-                max(200, self.view_size[0]) / frame.shape[1],
-                max(200, self.view_size[1]) / frame.shape[0], 1)) < .001
             self.pane.load(self.with_arrow(frame), 'live', '实时画面 · 青色方框 = 目标，粉色方框 = 记录的原位', boxes=boxes,
                            seed=(frame.shape[1] / 2, frame.shape[0] / 2))
-            if first or fitted and size != self.view_size:
-                self.pane.fit()
-            self.view_size = size
             self.last_stamp = stamp
             self.update_focus(frame)
 
