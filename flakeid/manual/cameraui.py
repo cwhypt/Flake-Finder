@@ -262,6 +262,8 @@ class CameraWindow:
             if self.pipeline:
                 ttk.Label(self.window, text='流水采集：原图保存后变黄，可继续移动；黄框“待拼接”表示后台尚未完成，绿框才表示定位成功。',
                           padding=(12, 0, 12, 4)).pack(fill='x')
+        self.scale_status = tk.StringVar()
+        ttk.Label(self.window, textvariable=self.scale_status, padding=(12, 0, 12, 4)).pack(fill='x')
         # Reserve the decision controls before giving remaining space to the live image.
         self.controls = ttk.Frame(self.window)
         self.controls.pack(side='bottom', fill='x')
@@ -625,6 +627,13 @@ class CameraWindow:
                 self.camera = LiveCamera(dict(index=int(index), width=w, height=h, fps=fps, fourcc=fourcc,
                                               controls=self.applied_controls))
             self.last_control_metadata = None
+            from .calibration import calibrated_settings
+            scale = calibrated_settings(self.project, Settings(**self.context.get('settings',
+                                        dict(objective=self.context['objective']))),
+                                        self.camera.config['width'], self.camera.config['height']).pixel_um
+            self.scale_status.set(('像素标定：%.6g µm/px · %s · %d×%d 原图' %
+                                   (scale, self.context['objective'], self.camera.config['width'], self.camera.config['height']))
+                                  if scale else '当前倍率／分辨率未标定：不使用 µm 尺度。')
             self.camera.start()
             self.log('camera_start', config=self.camera.config)
             self.status.set('正在加载离线回放…可以取消。' if self.replay else '正在连接相机…请等待第一帧；可以取消。')
@@ -803,6 +812,8 @@ class CameraWindow:
             sample = self.camera.latest()
             if sample is None:
                 raise ValueError('没有新鲜的相机画面，请等待或重新连接')
+            from .calibration import calibrated_capture_context
+            context = calibrated_capture_context(self.project, context, sample[0].shape[1], sample[0].shape[0])
             self.attempt_view = self.shot_view = thumbnail(sample[0])
             self.receipt_record, self.candidates = None, []
             self.ignored_candidates = False

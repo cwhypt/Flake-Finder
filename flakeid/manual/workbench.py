@@ -265,6 +265,9 @@ class Workbench(Desktop):
                 return
         try:
             self.persist_current()
+            if self.acquisition_source == 'live':
+                from .calibration import install_a5_calibrations
+                install_a5_calibrations(self.project)
             context = self.context()
             if not self.folder.get().strip():
                 raise ValueError('Choose the camera save folder first')

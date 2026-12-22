@@ -208,6 +208,30 @@ class CameraJourneyTests(unittest.TestCase):
             time.sleep(.02)
         self.fail('Live preview did not reach the expected state')
 
+    def test_real_live_start_installs_marker_scale_and_freezes_it_in_snapshot(self):
+        class FullSizeCamera(FakeCamera):
+            def __init__(self, config):
+                super().__init__(config)
+                self.frame = np.full((1920, 2560, 3), 140, np.uint8)
+        self.app.project.data['simulation'] = False
+        self.app.group.set('A')
+        with patch('flakeid.manual.cameraui.LiveCamera', FullSizeCamera):
+            view = self.app.begin_capture()
+            view.auto_capture.set(False)
+            self.assertEqual(self.app.project.data['objective_calibrations']['20x']['pixel_um'], .305)
+            self.assertIn('0.607', view.scale_status.get())
+            self.assertIn('2560×1920', view.scale_status.get())
+            view.confirmed.set(True)
+            view.capture()
+            self.wait_until(lambda: view.pending_path is not None)
+            captured_path = view.pending_path
+            self.wait_import()
+            record = next(r for r in self.app.project.data['images'] if r.get('capture_source') == captured_path)
+            self.assertEqual(record['settings']['pixel_um'], .607)
+            self.assertTrue(record['capture_intent']['pixel_calibration']['applied'])
+            self.assertEqual(record['capture_intent']['pixel_calibration']['source']['layer'], 12)
+            view.close()
+
     def test_stable_auto_capture_holds_candidates_and_movement_clears_old_feedback(self):
         self.app.project.data['simulation'] = False
         self.app.group.set('A')
