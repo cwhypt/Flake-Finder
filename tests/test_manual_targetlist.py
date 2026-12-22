@@ -133,3 +133,25 @@ class TargetListTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+    def test_an_empty_list_explains_where_the_original_filters_lost_the_terraces(self):
+        funnel = dict(terraces=12, excluded=2, excluded_flags=dict(thick_or_bulk=2), below_window=7, above_window=0,
+                      in_window=3, core_too_small=3, passed=0, selected=0, window=[3.0, 25.0], min_core_um2=300.0,
+                      max_layers=4.1, best_core_in_window_um2=120.0)
+        record = self.photo('a', [], xy=(0, 0))
+        record['screening_summary'] = dict(funnel=funnel)
+        result = self.plan()
+        self.assertFalse(result['available'])
+        for part in ('已筛选 1 张', '共 12 个均匀区', '排除 2', '少于 3 层 7', '300', '120'):
+            self.assertIn(part, result['reason'])
+        self.assertIn('不放宽', result['reason'])
+
+    def test_funnel_totals_add_up_over_photos(self):
+        one = dict(terraces=5, excluded=1, excluded_flags=dict(low_contrast=1), below_window=2, above_window=0, in_window=2,
+                   core_too_small=2, passed=0, selected=0, window=[3.0, 25.0], min_core_um2=300.0, max_layers=3.5,
+                   best_core_in_window_um2=80.0)
+        records = [dict(screening_summary=dict(funnel=one)), dict(screening_summary=dict(funnel=dict(one, terraces=4, max_layers=6.0))),
+                   dict(screening_summary={})]
+        total = targetlist.funnel_totals(records)
+        self.assertEqual((total['photos'], total['terraces'], total['excluded_flags']['low_contrast'], total['max_layers']),
+                         (2, 9, 2, 6.0))

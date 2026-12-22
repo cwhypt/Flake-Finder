@@ -165,6 +165,44 @@ def _path_order(entries):
     return result
 
 
+def funnel_totals(records):
+    """Sum of the per-photo screening funnels (``screening.screen``'s ``funnel``) of the photos that were screened."""
+    total, photos, max_layers = {}, 0, None
+    flags = {}
+    for record in records:
+        f = (record.get('screening_summary') or {}).get('funnel')
+        if not f:
+            continue
+        photos += 1
+        for key in ('terraces', 'excluded', 'below_window', 'above_window', 'in_window', 'core_too_small', 'passed', 'selected'):
+            total[key] = total.get(key, 0) + int(f.get(key, 0))
+        for flag, n in (f.get('excluded_flags') or {}).items():
+            flags[flag] = flags.get(flag, 0) + int(n)
+        if f.get('max_layers') is not None and (max_layers is None or f['max_layers'] > max_layers):
+            max_layers = f['max_layers']
+        total['window'], total['min_core_um2'] = f.get('window'), f.get('min_core_um2')
+        total['best_core'] = max(total.get('best_core', 0.0), float(f.get('best_core_in_window_um2', 0.0)))
+    if not photos:
+        return None
+    return dict(total, photos=photos, excluded_flags=flags, max_layers=max_layers)
+
+
+def empty_reason(records):
+    """Why no flake qualifies, in the original filters' own terms (counts only; nothing is relaxed or padded)."""
+    f = funnel_totals(records)
+    if not f:
+        return '没有 rhombo 筛选的候选：需要材料 / 氧化层、已标定的 10× µm/px 并完成识别。'
+    low, high = f['window']
+    text = ('已筛选 %d 张 10× 照片，没有合格的 flake（不放宽阈值、不补足）。共 %d 个均匀区：被质量标记排除 %d，'
+            '层数不在 %g–%g 层内 %d（其中少于 %g 层 %d），窗口内但干净核心小于 %g µm² 的 %d；最厚的估计层数 %s。'
+            % (f['photos'], f['terraces'], f['excluded'], low, high, f['below_window'] + f['above_window'], low,
+               f['below_window'], f['min_core_um2'], f['core_too_small'],
+               '—' if f['max_layers'] is None else '%g' % f['max_layers']))
+    if f['in_window']:
+        text += ' 窗口内最大的干净核心 %.0f µm²。' % f['best_core']
+    return text + ' 如需放宽，改 rhombo 配置的 window_layers / min_target_um2（见快速上手）。'
+
+
 def plan(project, group=None, density_per_cm2=None, ordering=None):
     """The target list: dict(available, reason, area_cm2, density, wanted, qualifying, items, ...).
 
@@ -182,7 +220,7 @@ def plan(project, group=None, density_per_cm2=None, ordering=None):
     if not records:
         return dict(base, reason='还没有低倍率照片。')
     if not entries:
-        return dict(base, reason='没有 rhombo 筛选的候选：需要材料 / 氧化层、已标定的 10× µm/px 并完成识别。')
+        return dict(base, reason=empty_reason(records))
     area = covered_area_cm2(project, records)
     if area is None:
         return dict(base, reason='低倍率照片没有标定的 µm/px，无法计算面积；先标定物镜。', qualifying=len(entries))

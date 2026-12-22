@@ -49,6 +49,18 @@ class ScreeningTests(unittest.TestCase):
             self.assertIn(key, top)
         self.assertAlmostEqual(top['target_x_px'], 510, delta=40)
 
+    def test_the_funnel_counts_what_the_original_filters_dropped_and_changes_nothing(self):
+        result = screening.screen(self.photo, self.settings, self.info)
+        f = result['funnel']
+        self.assertEqual(f['selected'], len(result['candidates']))
+        self.assertEqual(f['passed'], f['selected'])
+        self.assertGreaterEqual(f['below_window'], 1)          # the ~1 layer flake
+        self.assertEqual(f['terraces'], f['excluded'] + f['below_window'] + f['above_window'] + f['in_window'])
+        self.assertEqual(f['in_window'], f['passed'] + f['core_too_small'])
+        self.assertEqual(f['window'], [3.0, 25.0])
+        wide = screening.screen(self.photo, self.settings, self.info, dict(window_layers=[1, 25], min_target_um2=100))
+        self.assertGreater(wide['funnel']['selected'], f['selected'])
+
     def test_profile_overrides_and_restores_original_constants(self):
         before = (RH.WINDOW_LAYERS, RH.MIN_TARGET_UM2, dict(RH.TOL), {k: v.copy() for k, v in RH.PATH.items()})
         result = screening.screen(self.photo, self.settings, self.info, dict(window_layers=[1, 25], min_target_um2=100))

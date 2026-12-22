@@ -204,18 +204,64 @@ def screen(photo_bgr, settings, sample_info, profile=None, name="manual_photo"):
             rows = RH.select(str(ter_csv), exclude=tuple(profile.get("exclude_flags", DEFAULT_EXCLUDE)),
                              min_core_um2=RH.MIN_TARGET_UM2, log=lambda *a, **k: None)
             with open(ter_csv, newline="") as fh:
-                terraces = {t["terrace_id"]: t for t in csv.DictReader(fh)}
+                table = list(csv.DictReader(fh))
+            terraces = {t["terrace_id"]: t for t in table}
+            funnel = _funnel(RH, table, tuple(profile.get("exclude_flags", DEFAULT_EXCLUDE)), RH.MIN_TARGET_UM2, len(rows))
     # The complete selection, in the original's order: the per-cm2 list (targetlist.py) and the review lists cut it for
     # display only.  A profile's own max_targets still caps it (unset: no cap).
     limit = profile.get("max_targets")
     cands = [_proposal(i + 1, r, terraces.get(str(r["terrace_id"])), pixel_um) for i, r in enumerate(rows[:int(limit)] if limit else rows)]
     from dataclasses import asdict
     from .catalogue import clean_json
-    return dict(candidates=cands, n_flakes=len(result.flakes), n_terraces=len(result.terraces), n_targets=len(rows),
+    return dict(candidates=cands, funnel=funnel, n_flakes=len(result.flakes), n_terraces=len(result.terraces), n_targets=len(rows),
                 oxide_shift_nm=float(shift), warnings=warnings, pixel_um=pixel_um,
                 substrate_rgb=np.asarray(result._substrate_rgb, float).tolist(),
                 original_tables=clean_json(dict(flakes=[asdict(r) for r in result.flakes],
                                                 terraces=[asdict(r) for r in result.terraces])))
+
+
+def _funnel(RH, table, exclude, min_core_um2, selected):
+    """Where the original ``rhombo.select`` filters lose the terraces of one photo (display only; same tests, same order).
+
+    Counts only: no threshold is changed and nothing is added back.  Used to explain an empty target list."""
+    def num(v, d=float("nan")):
+        try:
+            x = float(v)
+        except (TypeError, ValueError):
+            return d
+        return x if x == x else d
+    flags, below, above, small = {}, 0, 0, 0
+    excluded = in_window = passed = 0
+    best_layers, best_core = None, 0.0
+    low, high = RH.window()
+    for t in table:
+        hit = set(filter(None, (t.get("quality") or "").split(";"))) & set(exclude)
+        n = num(t.get("layers"))
+        if n == n and (best_layers is None or n > best_layers):
+            best_layers = n
+        if hit:
+            excluded += 1
+            for flag in hit:
+                flags[flag] = flags.get(flag, 0) + 1
+            continue
+        if not RH.in_window(n):
+            if n == n and n < low:
+                below += 1
+            else:
+                above += 1
+            continue
+        in_window += 1
+        core = max(num(t.get("core_um2"), 0.0), num(t.get("flake_core_um2"), 0.0))
+        best_core = max(best_core, core)
+        if core >= min_core_um2:
+            passed += 1
+        else:
+            small += 1
+    return dict(terraces=len(table), excluded=excluded, excluded_flags=flags, below_window=below, above_window=above,
+                in_window=in_window, core_too_small=small, passed=passed, selected=int(selected),
+                window=[float(low), float(high)], min_core_um2=float(min_core_um2),
+                max_layers=None if best_layers is None else round(float(best_layers), 1),
+                best_core_in_window_um2=round(float(best_core), 1))
 
 
 def _proposal(rank, row, terrace, pixel_um):
