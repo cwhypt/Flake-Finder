@@ -53,6 +53,13 @@ class LiveNavTests(unittest.TestCase):
     def tearDown(self):
         if self.app.camera_window is not None:
             self.app.camera_window.close()
+        deadline = time.monotonic() + 20
+        while self.app.capture_worker and self.app.capture_worker.busy and time.monotonic() < deadline:
+            self.root.update()
+            time.sleep(.02)
+        if self.app.capture_worker:
+            self.app.capture_worker.close()
+        self.app.debug_var.set(False)
         guided_tests.GuidedTests.tearDown(self)
         gc.collect()
 
@@ -74,6 +81,7 @@ class LiveNavTests(unittest.TestCase):
             self.wait_until(lambda: view.camera is not None)
             view.confirmed.set(True)
             self.wait_until(lambda: view.nav.guidance['state'] == 'move')
+            self.wait_until(lambda: any(box[4] == '#00e5ff' for box in view.pane.boxes))
             self.assertIn('左', view.nav.text.get())
             self.assertIn('把视野向左移', view.nav.text.get())
             arrow = view.nav.arrow((500, 600, 3))
@@ -168,6 +176,7 @@ class LiveNavTests(unittest.TestCase):
             view.confirmed.set(True)
             self.assertTrue(view.overlap_gate.get())
             self.wait_until(lambda: '拍过' in view.status.get())
+            self.wait_until(lambda: view.nav.hint is not None)
             self.assertIn('暂不自动抓拍', view.status.get())
             self.assertIn('清晰度', view.focus_text.get())
             self.assertEqual(view.nav.hint['level'], 'covered')
@@ -184,7 +193,7 @@ class LiveNavTests(unittest.TestCase):
             view = self.app.begin_capture()
             view.gate.seconds = .05
             view.confirmed.set(True)
-            self.wait_until(lambda: '对不上' in view.status.get())
+            self.wait_until(lambda: '尚未确认' in view.status.get())
             self.assertIn('暂不自动抓拍', view.status.get())
             self.assertEqual(len(self.app.project.data['images']), count)
             view.overlap_gate.set(False)            # the operator may still start a new, unconnected area

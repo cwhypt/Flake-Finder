@@ -5,6 +5,8 @@ Only explicit snapshots enter FolderInbox / import_capture; preview has no proje
 """
 from copy import deepcopy
 import multiprocessing as mp
+import math
+import json
 import queue
 import sys
 import time
@@ -15,6 +17,66 @@ import numpy as np
 
 
 DEFAULT_CAMERA = dict(index=0, width=2560, height=1920, fps=30, fourcc='MJPG')
+
+# OpenCV DirectShow uses 0 / 1 for manual / automatic exposure. Numeric
+# exposure and gain units/ranges are driver-specific; never present them as ms.
+CONTROL_PROPERTIES = dict(auto_exposure=cv2.CAP_PROP_AUTO_EXPOSURE,
+                          exposure=cv2.CAP_PROP_EXPOSURE, gain=cv2.CAP_PROP_GAIN,
+                          auto_white_balance=cv2.CAP_PROP_AUTO_WB,
+                          white_balance=cv2.CAP_PROP_WB_TEMPERATURE)
+
+
+def validate_controls(controls):
+    if not isinstance(controls, dict) or set(controls) - set(CONTROL_PROPERTIES):
+        raise ValueError('未知相机参数')
+    result = {}
+    for name, value in controls.items():
+        if name.startswith('auto_'):
+            if type(value) is not bool:
+                raise ValueError('自动模式必须为布尔值')
+        else:
+            if isinstance(value, bool):
+                raise ValueError('相机参数必须为有限数值')
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                raise ValueError('相机参数必须为有限数值')
+            if not math.isfinite(value):
+                raise ValueError('相机参数必须为有限数值')
+            if name == 'exposure' and controls.get('auto_exposure') is not False:
+                raise ValueError('设置曝光前请选择手动曝光')
+            if name == 'white_balance' and controls.get('auto_white_balance') is not False:
+                raise ValueError('设置色温前请选择手动白平衡')
+        result[name] = value
+    return result
+
+
+def apply_controls(camera, controls, directshow):
+    """Record driver acknowledgement separately from readback; neither proves image quality."""
+    controls = validate_controls(controls)
+    report = {}
+    # Disable automation before writing its corresponding manual value.
+    for name, prop in CONTROL_PROPERTIES.items():
+        if name not in controls:
+            continue
+        requested = controls[name]
+        value = float(requested)
+        if name == 'auto_exposure':
+            if not directshow:
+                report[name] = dict(requested=requested, status='backend_unsupported')
+                continue
+            value = float(requested)
+        try:
+            accepted = bool(camera.set(prop, value))
+            actual = float(camera.get(prop))
+            readable = math.isfinite(actual)
+            status = ('rejected' if not accepted else 'unreadable' if not readable else
+                      'accepted' if math.isclose(actual, value, rel_tol=1e-4, abs_tol=1e-4) else 'mismatch')
+            report[name] = dict(requested=requested, driver_value=value,
+                                readback=actual if readable else None, status=status)
+        except (cv2.error, ValueError, TypeError) as exc:
+            report[name] = dict(requested=requested, status='error', error=str(exc))
+    return report
 
 
 def _stream(config, pixels, lock, stamp, stop, messages):
@@ -30,11 +92,14 @@ def _stream(config, pixels, lock, stamp, stop, messages):
         camera.set(cv2.CAP_PROP_FPS, config['fps'])
         # DirectShow renegotiates the format after size/fps changes; apply FOURCC last too.
         camera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*config['fourcc']))
+        control_report = apply_controls(camera, config.get('controls', {}), sys.platform == 'win32')
         actual = dict(config, backend=camera.getBackendName(),
+                      control_report=control_report,
                       reported_fps=camera.get(cv2.CAP_PROP_FPS),
                       reported_fourcc=int(camera.get(cv2.CAP_PROP_FOURCC)),
                       connection_properties=dict(exposure=camera.get(cv2.CAP_PROP_EXPOSURE),
                           auto_exposure=camera.get(cv2.CAP_PROP_AUTO_EXPOSURE),
+                          gain=camera.get(cv2.CAP_PROP_GAIN),
                           white_balance=camera.get(cv2.CAP_PROP_WB_TEMPERATURE),
                           auto_white_balance=camera.get(cv2.CAP_PROP_AUTO_WB)))
         if actual['reported_fourcc'] != cv2.VideoWriter_fourcc(*config['fourcc']):
@@ -64,12 +129,20 @@ class LiveCamera:
     """One owner, one latest frame; cancellation also handles a blocked driver read/open."""
     def __init__(self, config=None):
         self.config = dict(DEFAULT_CAMERA, **(config or {}))
+        if 'controls' in self.config:
+            self.config['controls'] = validate_controls(self.config['controls'])
         c = self.config
         if (type(c['index']) is not int or not 0 <= c['index'] <= 9 or
                 (c['width'], c['height'], c['fps'], c['fourcc']) not in
                 ((2560, 1920, 30, 'MJPG'), (1600, 1200, 30, 'MJPG'),
                  (640, 480, 30, 'MJPG'), (1600, 1200, 5, 'YUY2'))):
             raise ValueError('请选择受支持的相机编号和视频模式')
+        self._initialize(self.config)
+
+    def _initialize(self, config):
+        """Shared latest-frame transport, also used by the isolated offline source."""
+        self.config = deepcopy(config)
+        c = self.config
         self.ctx = mp.get_context('spawn')
         self.pixels = self.ctx.RawArray('B', c['width'] * c['height'] * 3)
         self.lock = self.ctx.Lock()
@@ -126,7 +199,7 @@ class LiveCamera:
         self.messages.close()
 
 
-def queue_snapshot(inbox, frame, context, metadata):
+def queue_snapshot(inbox, frame, context, metadata, register=True):
     """Save an unannotated frame and freeze intent now, before asynchronous analysis."""
     if frame.dtype != np.uint8 or frame.ndim != 3 or frame.shape[2] != 3:
         raise ValueError('相机照片必须是 8-bit BGR 彩色图像')
@@ -138,10 +211,18 @@ def queue_snapshot(inbox, frame, context, metadata):
     if not ok:
         raise ValueError('相机照片编码失败，请重拍')
     path = inbox.folder / ('%s_%s.png' % (context['objective'], uuid.uuid4().hex))
-    with path.open('xb') as output:
+    temporary = path.with_suffix('.png.part')
+    with temporary.open('xb') as output:
         output.write(encoded.tobytes())
-    stat = path.stat()
+    stat = temporary.stat()
     entry = dict(path=str(path), signature=(stat.st_size, stat.st_mtime_ns),
                  since=inbox.clock() - inbox.stable_seconds, context=intent, attempts=0)
-    inbox.entries[str(path)] = entry
+    journal = path.with_suffix('.png.intent.json')
+    journal_temp = journal.with_suffix('.json.part')
+    journal_temp.write_text(json.dumps(dict(schema_version=1, source='flakeid_capture_intent', entry=entry),
+                                       ensure_ascii=False, allow_nan=False), encoding='utf-8')
+    journal_temp.rename(journal)
+    temporary.rename(path)  # Publish only after both pixels and frozen intent are on disk.
+    if register:
+        inbox.entries[str(path)] = entry
     return deepcopy(entry)

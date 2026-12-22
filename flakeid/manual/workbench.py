@@ -17,6 +17,9 @@ class Workbench(Desktop):
     def project_dialog(self,action):
         if self.busy:
             return
+        if self.camera_window is not None and self.camera_window.saving:
+            self.status.set('正在保存原图，请写入完成后切换项目。')
+            return
         previous_pause=getattr(self,'paused',False)
         watching=getattr(self,'running',False)
         try:
@@ -67,6 +70,9 @@ class Workbench(Desktop):
         self.pause_reason = None
         self.active_target = None
         self.capture_entry = None
+        self.capture_worker = None
+        self.capture_state_dirty = False
+        self.capture_ui_dirty = False
         self.internal_attach = False
         self._debug, self._debug_project = None, None
         self.debug_var = tk.BooleanVar(value=False)
@@ -243,12 +249,14 @@ class Workbench(Desktop):
         if settings.objective != context['objective']:
             settings = Settings(**profile) if profile else Settings(objective=context['objective'])
         context['settings'] = asdict(settings)
+        if self.acquisition_source == 'live':
+            context['settings']['min_overlap'] = Settings().min_overlap
         return context
 
     def start_run(self):
         if self.busy:
             return
-        if self.project and self.project.data.get('simulation'):
+        if self.project and self.project.data.get('simulation') and not self.project.data.get('offline_replay'):
             messagebox.showinfo('合成演示','演示项目不连接真实相机文件夹。使用真实显微镜前，请新建或打开真实项目。')
             return
         if self.project is None:
@@ -261,6 +269,9 @@ class Workbench(Desktop):
             if not self.folder.get().strip():
                 raise ValueError('Choose the camera save folder first')
             folder = Path(self.folder.get()).resolve()
+            if self.project.data.get('offline_replay') and (self.acquisition_source != 'live' or
+                    folder != self.project.path.parent / (self.project.path.stem + '_captures')):
+                raise ValueError('离线验收仅接收本项目的回放抓拍，不能监听真实相机文件夹')
             asset_dir = (self.project.path.parent / (self.project.path.stem + '_assets')).resolve()
             if folder == asset_dir or asset_dir in folder.parents:
                 raise ValueError('Choose the camera output folder, not project assets')
@@ -305,27 +316,37 @@ class Workbench(Desktop):
                 info['material'], info['oxide_nm'], 'on' if info.get('screening', 'rhombo') != 'off' else 'off')
                 if info else 'Sample material/oxide not set: candidates are unranked contrast blobs')
         queue = len(self.inbox.entries) if self.inbox else 0
-        self.run_state.set('%s | %s | %s | %d waiting' % (state, self.group.get() or 'no sample', self.capture_lens.get(), queue))
+        pending = sum(bool(r.get('analysis_pending')) for r in self.project.data['images']) if self.project else 0
+        self.run_state.set('%s | %s | %s | %d 待导入/拼接 · %d 待识别' %
+                           (state, self.group.get() or 'no sample', self.capture_lens.get(), queue, pending))
 
     def tick(self):
         try:
+            ready = []
             if self.running and not self.paused and self.project:
                 context = self.context()
                 ready = self.inbox.poll(context)
                 if not self.busy:
                     self.checkpoint_queue()
-                if ready and not self.busy:
-                    self.persist_current()
-                    self.capture_entry = ready[0]
-                    entry = deepcopy(ready[0])
-                    project = self.project
-                    self.progress.start(12)
-                    def process():
-                        try:
-                            return dict(result=import_capture(project, entry, self.locator), entry=entry)
-                        except Exception as exc:
-                            return dict(error=str(exc), entry=entry)
-                    self.work(process, 'capture')
+                if ready and not self.busy and not (self.capture_worker and self.capture_worker.busy):
+                    if not self.live_view_active():
+                        self.persist_current()
+                    selected = next((e for e in ready if e['context']['mode'] == 'detail'), ready[0])
+                    self.capture_entry = selected
+                    entry = deepcopy(selected)
+                    from .captureworker import CaptureWorker
+                    if self.capture_worker is None:
+                        self.capture_worker = CaptureWorker(self.events)
+                    self.capture_worker.submit(self.project, entry, self.inbox)
+            if (self.project and not self.busy and not ready and
+                    not (self.capture_worker and self.capture_worker.busy)):
+                pending = [r for r in self.project.data['images'] if r.get('analysis_pending') and r.get('pending_entry')]
+                if pending:
+                    from .captureworker import CaptureWorker
+                    if self.capture_worker is None:
+                        self.capture_worker = CaptureWorker(self.events)
+                    record = next((r for r in pending if r['settings']['objective'] == '50x'), pending[0])
+                    self.capture_worker.submit(self.project, record['pending_entry'], self.inbox, record['id'])
             self.update_run_state()
         except (ValueError, OSError) as exc:
             self.paused = True
@@ -337,6 +358,35 @@ class Workbench(Desktop):
     def queue_state(self):
         return [deepcopy(entry) for entry in self.inbox.entries.values()] if self.inbox else []
 
+    def live_view_active(self):
+        return self.camera_window is not None and not self.camera_window.closed
+
+    def save_capture_state(self):
+        if self.live_view_active():
+            self.capture_state_dirty = True
+            return  # Raw pixels + frozen intent journals already provide crash recovery.
+        self.project.save()
+        self.capture_state_dirty = False
+        if self.inbox:
+            self.inbox.commit_intents()
+
+    def finish_live_capture(self):
+        """Flush after the live window has closed, so full-project IO cannot stall it."""
+        if self.capture_state_dirty and self.project:
+            self.save_capture_state()
+        if self.capture_ui_dirty and self.project:
+            selected, lens, group = self.current_id, self.capture_lens.get(), self.group.get()
+            self.internal_attach = True
+            try:
+                self.attach_project(self.project)
+                if selected:
+                    self.select_id(selected)
+            finally:
+                self.internal_attach = False
+                self.capture_lens.set(lens)
+                self.group.set(group)
+            self.capture_ui_dirty = False
+
     def checkpoint_queue(self):
         if self.project and self.inbox:
             run = self.project.data.setdefault('capture_run', {})
@@ -344,9 +394,13 @@ class Workbench(Desktop):
             if run.get('queue') != current or run.get('capture_objective') != self.capture_lens.get():
                 run['queue'] = current
                 run['capture_objective'] = self.capture_lens.get()
-                self.project.save()
+                self.save_capture_state()
 
     def attach_project(self, project):
+        if (hasattr(self, 'camera_window') and not self.internal_attach and self.live_view_active()):
+            self.camera_window.close()
+            if self.live_view_active():
+                raise ValueError('Wait for the original photo to finish saving before switching projects')
         if hasattr(self, 'inbox') and not self.internal_attach:
             if self.inbox is not None and self.project is not None:
                 self.checkpoint_queue()
@@ -386,6 +440,12 @@ class Workbench(Desktop):
         self.proposals.delete(*self.proposals.get_children())
         if rows is None:
             rows = self.project.image(self.current_id).get('detection_proposals', []) if self.project and self.current_id else []
+            if self.project and self.current_id:
+                from .shortlist import for_record
+                rows = for_record(self.project, self.project.image(self.current_id), self.image)
+        if self.project and self.current_id and self.project.image(self.current_id)['settings']['objective'] in ('5x', '10x'):
+            from .shortlist import select
+            rows = select(rows, count=self.project.data.get('candidate_limit', 50))[0]
         self.proposal_rows = rows
         self.proposal_image_id = self.current_id
         for index, proposal in enumerate(rows):
@@ -558,6 +618,32 @@ class Workbench(Desktop):
             messagebox.showerror('Photo association', str(exc))
 
     def handle_result(self, kind, result):
+        if kind == 'live_snapshot':
+            receiver = result['receiver']
+            receiver.snapshot_saved(result)
+            return True
+        if kind == 'capture_background':
+            self.capture_worker.busy = False
+            if self.project is None or self.project.path != result['project_path'] or self.inbox is not result['inbox']:
+                return True  # Original project's durable queue retains this entry for reopening.
+            if self.busy:
+                self.root.after(100, lambda: self.events.put(('capture_background', result)))
+                self.capture_worker.busy = True
+                return True
+            if 'result' in result:
+                from .captureworker import merge_result
+                try:
+                    merge_result(self.project, result['result'], result['baseline'])
+                except ValueError:
+                    return True  # Edited analysis inputs remain pending and get a new snapshot next tick.
+            elif result.get('analysis_id'):
+                record = self.project.image(result['analysis_id'])
+                record.pop('analysis_pending', None)
+                record.pop('pending_entry', None)
+                record['capture_analysis_error'] = result['error']
+                self.save_capture_state()
+                return True
+            return self.handle_result('capture', result)
         if kind == 'demo_create':
             self.demo_job=False
             self.attach_project(result)
@@ -636,28 +722,52 @@ class Workbench(Desktop):
                 if self.camera_window is not None:
                     self.camera_window.capture_finished(imported, entry)
                 return True
-            self.internal_attach = True
-            try:
-                self.attach_project(imported['project'])
-                self.select_id(imported['image_id'])
-            finally:
-                self.internal_attach = False
+            previous_id = self.current_id
+            previous_lens = self.capture_lens.get()
+            previous_explore = self.explore_lens.get()
+            previous_group = self.group.get()
+            pipeline = self.project.data.get('acquisition_style') in ('panorama', 'interleaved')
+            live = self.live_view_active() and imported['project'] is self.project
+            if live:
+                self.capture_ui_dirty = True
+            else:
+                self.internal_attach = True
+                try:
+                    self.attach_project(imported['project'])
+                    self.select_id(previous_id if pipeline and previous_id else imported['image_id'])
+                finally:
+                    self.internal_attach = False
+            if pipeline:
+                self.capture_lens.set(previous_lens)
+                self.explore_lens.set(previous_explore)
+                self.group.set(previous_group)
             self.latest_detection = imported['detection']
-            self.show(self.latest_detection['overlay'])
-            self.populate_proposals(self.latest_detection['candidates'])
-            self.refresh_run_lists()
+            if not live and self.current_id == imported['image_id']:
+                self.show(self.latest_detection['overlay'])
+                self.populate_proposals(self.latest_detection['candidates'])
+            if not live:
+                self.refresh_run_lists()
             self.checkpoint_queue()
             warning = self.project.image(imported['image_id']).get('screening_warning')
             analysis_error = self.project.image(imported['image_id']).get('capture_analysis_error')
+            self.debug_event('analysis_result' if imported.get('analysis_only') else 'capture_imported',
+                             path=entry['path'], image_id=imported['image_id'],
+                             objective=entry['context']['objective'],
+                             placement=(imported.get('map_observation') or {}).get('status'),
+                             analysis_error=analysis_error,
+                             candidate_count=len(imported['detection']['candidates']))
             if analysis_error:
                 self.log_run('照片已保留，分析未完成：' + analysis_error + '。请检查照明/对焦后重拍，或手动重新分析。')
             if warning:
                 self.log_run('Ranking unavailable, showing contrast blobs: ' + warning)
             self.log_run('Received ' + Path(entry['path']).name + ': %d candidates; %s' %
-                         (len(self.proposal_rows), 'confirm flake association below' if entry['context']['target_id'] else 'select a useful flake'))
+                         (len(imported['detection']['candidates']), 'confirm flake association below' if entry['context']['target_id'] else 'review any useful subset'))
             self.update_run_state()
-            if self.camera_window is not None:
+            if self.camera_window is not None and self.camera_window.nav is not None:
+                self.camera_window.nav.map_changed()
+            if self.camera_window is not None and not self.project.image(imported['image_id']).get('analysis_pending'):
                 self.camera_window.capture_finished(imported, entry)
+            self.save_capture_state()
             return True
         handled = super().handle_result(kind, result)
         if kind == 'preview' and self.project and self.current_id:
@@ -667,9 +777,18 @@ class Workbench(Desktop):
         return handled
 
     def close(self):
+        if self.camera_window is not None and self.camera_window.saving:
+            self.status.set('原图正在写入，保存完成后退出。')
+            self.root.after(100, self.close)
+            return
         if not self.busy:
             if self.camera_window is not None:
                 self.camera_window.close()
             self.running = False
             self.checkpoint_queue()
+            if self.capture_worker:
+                self.capture_worker.close()
+            if self._debug:
+                self._debug.close()
+                self._debug = None
         super().close()

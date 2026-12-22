@@ -1,5 +1,6 @@
 """Conservative preview stability and capture receipts, independent of Tk and stage coordinates."""
 import cv2
+import math
 import numpy as np
 
 
@@ -16,7 +17,8 @@ def thumbnail(frame):
 def same_view(reference, current):
     """A display/stability gate only. Never use this as map registration or scientific validation.
 
-    Compare against a fixed anchor, so slow cumulative motion cannot count as stable.
+    Receipt checks and timed stability use a fixed anchor. Zero-wait capture
+    compares successive fresh frames instead.
     Low texture or changing illumination fail closed rather than retaining stale boxes/green status.
     """
     if reference is None or reference.shape != current.shape:
@@ -41,19 +43,36 @@ def view_metrics(reference, current):
                 phase_shift=float(np.linalg.norm(shift)))
 
 
+def capture_delay(value):
+    try:
+        result = float(value)
+    except (ValueError, TypeError):
+        raise ValueError('抓拍等待时间必须是大于或等于 0 的秒数')
+    if isinstance(value, bool) or not math.isfinite(result) or result < 0:
+        raise ValueError('抓拍等待时间必须是大于或等于 0 的有限秒数')
+    return result
+
+
 class StabilityGate:
-    def __init__(self, seconds=1.2):
-        self.seconds = seconds
+    def __init__(self, seconds=0.):
+        self.seconds = capture_delay(seconds)
         self.anchor = None
         self.since = None
+        self.last_stamp = None
 
     def reset(self):
         self.anchor, self.since = None, None
+        self.last_stamp = None
 
-    def observe(self, current, now):
+    def observe(self, current, now, stamp=None):
+        if stamp is not None and stamp == self.last_stamp:
+            return False  # Polling the same decoded frame twice is not a two-frame comparison.
+        self.last_stamp = stamp
         if not same_view(self.anchor, current):
             self.anchor, self.since = current.copy(), now
             return False
+        if self.seconds == 0:
+            self.anchor = current.copy()  # Immediate mode compares successive fresh frames.
         return now - self.since >= self.seconds
 
 

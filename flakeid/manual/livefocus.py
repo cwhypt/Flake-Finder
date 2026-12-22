@@ -48,7 +48,11 @@ def frame_stats(frame):
     """Numbers about one live frame: sharpness (middle of the frame), brightness and spread (0..1), saturated fraction."""
     small = _gray_small(frame, 320)
     grey = small.astype(np.float32) / 255
-    peak = frame.max(axis=2) if frame.ndim == 3 else frame
+    # Display-only warning: sample original pixels instead of doing a full
+    # 5 MP NumPy channel reduction on Tk's thread every frame (~200 ms on A5 PC).
+    step = max(1, frame.shape[1] // 320)
+    sampled = frame[::step, ::step]
+    peak = sampled.max(axis=2) if frame.ndim == 3 else sampled
     return dict(value=sharpness(frame, centre=CENTRE), brightness=float(grey.mean()), spread=float(grey.std()),
                 clipped=float(np.mean(peak >= 250)))
 

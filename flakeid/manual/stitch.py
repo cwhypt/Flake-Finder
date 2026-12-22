@@ -65,16 +65,21 @@ def match_pair(a, b, shape_a, shape_b, settings):
     if selected.sum() < settings.min_matches or selected.mean() < settings.min_inlier_ratio:
         return dict(report, reason="insufficient translation agreement", inliers=int(selected.sum()))
     shift = np.median((x - y)[selected], axis=0)
-    # Reject a tiny cluster of matches; it cannot reliably locate an entire image.
-    extent = np.ptp(x[selected], axis=0)
-    if np.any(extent < 0.08 * np.array(shape_a[:2][::-1])):
-        return dict(report, reason="matches occupy too small an area")
     ha, wa = shape_a[:2]
     hb, wb = shape_b[:2]
     overlap = np.maximum(0, np.minimum([wa, ha], shift + [wb, hb]) - np.maximum([0, 0], shift))
     fraction = float(np.prod(overlap) / min(wa * ha, wb * hb))
     if fraction < settings.min_overlap:
         return dict(report, reason="too little overlap", overlap=fraction)
+    # Keep the normal 8%-of-frame spread check, but do not require a
+    # narrow valid overlap strip to be wider than itself. Its inliers must
+    # still span at least half the strip in the constrained direction.
+    extent = np.ptp(x[selected], axis=0)
+    required_extent = 0.08 * np.array([wa, ha])
+    if settings.min_overlap < .08:
+        required_extent = np.minimum(required_extent, 0.5 * overlap)
+    if np.any(extent < required_extent):
+        return dict(report, reason="matches occupy too small an area")
     return dict(report, status="matched", reason="translation fit; inspect mosaic",
                 shift_px=shift.tolist(), inliers=int(selected.sum()),
                 inlier_ratio=float(selected.mean()), overlap=fraction,

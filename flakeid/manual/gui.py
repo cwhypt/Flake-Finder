@@ -275,6 +275,9 @@ class Window:
                 if kind == 'batch_progress':
                     self.handle_result(kind,result)
                     continue
+                if kind in ('capture_background', 'live_snapshot'):
+                    self.handle_result(kind, result)
+                    continue
                 self.busy = False
                 try:
                     if self.handle_result(kind, result):

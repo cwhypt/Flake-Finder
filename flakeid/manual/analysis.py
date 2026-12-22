@@ -76,6 +76,8 @@ def analyze_record(project, record, photo, settings, mask=None):
                 record['detail_analysis']['warnings'].extend(diagnostics['warnings'])
                 if diagnostics['substrate']['warning'] or diagnostics['substrate']['exposure_warning']:
                     record['detail_analysis']['warnings'].append('Substrate colour/intensity differs from calibration; check white balance and exposure.')
+    # Review limits must not alter the detector's complete output or ranking.
+    record.pop('candidate_shortlist', None)
     record['detection_proposals'] = deepcopy(result['candidates'])
     record['blob_proposals'] = deepcopy(result['blob_candidates'])
     record['analysis_summary'] = dict(candidate_count=len(result['candidates']), mode=result['analysis_mode'],

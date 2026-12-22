@@ -8,6 +8,14 @@ from test_manual import texture
 
 
 class FocusTests(unittest.TestCase):
+    def test_a5_clipping_hint_samples_original_pixels_without_modifying_frame(self):
+        frame = np.full((1920, 2560, 3), 100, np.uint8)
+        frame[:, :256] = 255
+        reading = frame_stats(frame)
+        self.assertAlmostEqual(reading['clipped'], .1, delta=.01)
+        self.assertEqual(int(frame[0, 0, 0]), 255)
+        self.assertEqual(int(frame[-1, -1, 0]), 100)
+
     def test_blur_lowers_sharpness_monotonically(self):
         image = texture()
         values = [sharpness(cv2.GaussianBlur(image, (0, 0), sigma) if sigma else image) for sigma in (0, 1, 2, 4)]

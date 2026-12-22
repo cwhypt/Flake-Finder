@@ -106,15 +106,18 @@ class LivePositionTests(unittest.TestCase):
         self.assertGreater(inside['best_overlap'], .7)
         hint = overlap_hint(inside, False, .12)
         self.assertEqual((hint['level'], hint['allowed']), ('covered', False))      # nothing new to photograph here
+        self.assertIn('已定位', hint['text'])
+        self.assertIn('重叠', hint['text'])
         refs = self.live.refs
         edge = dict(status='located', xy_px=[800., 0.], size_px=[600, 500])          # 100 px (17 %) of overlap with photo b only
         np.testing.assert_allclose(coverage(edge, refs)['best_overlap'], 100 * 500 / (600. * 500), atol=.02)
-        for xy, level in (([850., 0.], 'none'), ([800., 0.], 'low'), ([600., 0.], 'ok')):
+        for xy, level in (([850., 0.], 'none'), ([800., 0.], 'ok'), ([600., 0.], 'ok')):
             moved = dict(edge, xy_px=xy)
             moved.update(coverage(moved, refs))
             self.assertEqual(overlap_hint(moved, False, .12)['level'], level, xy)
         self.assertTrue(overlap_hint(None, True, .12)['allowed'])                      # first photo of an empty map
         self.assertEqual(overlap_hint(dict(status='lost'), False, .12)['level'], 'lost')
+        self.assertIn('尚未确认', overlap_hint(dict(status='lost'), False, .12)['text'])
         far = dict(edge, xy_px=[5000., 0.])
         self.assertEqual(coverage(far, refs), dict(best_overlap=0.0, covered=0.0))
 
@@ -220,7 +223,7 @@ class LostReasonTests(unittest.TestCase):
         self.assertIn('特征点太少', lost_reason(few, 3, 12))
         self.assertIn('特征点太少', lost_reason([dict(reason='x')], 5, 12))          # almost no features at all
         self.assertIn('缩放或方向', lost_reason([dict(reason='rotation or scale change: use one objective')], 400, 12))
-        self.assertIn('快要对上了', lost_reason([dict(reason='insufficient translation agreement', inliers=9)], 400, 12))
+        self.assertIn('一致性检查', lost_reason([dict(reason='insufficient translation agreement', inliers=9)], 400, 12))
         self.assertIn('重叠太少', lost_reason([dict(reason='too little overlap', overlap=0.06)], 400, 12))
         self.assertEqual(lost_reason([dict(reason='matches occupy too small an area', inliers=2)], 400, 12), GENERIC_LOST)
 

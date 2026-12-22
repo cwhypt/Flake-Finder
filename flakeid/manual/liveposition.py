@@ -151,10 +151,10 @@ def lost_reason(tried, live_features, min_matches):
         return ('画面里能用来定位的特征点太少（%d 个，至少约 %d 个）：多半是没对准焦，或这里是空白基底；'
                 '先对焦，或移到有边缘、杂质、flake 的地方' % (live_features, min_matches))
     if any('rotation or scale change' in r for r in reasons):
-        return '画面和地图的缩放或方向不一致：确认已切到与地图相同的物镜，相机方向没有转动'
+        return '尚未可靠定位：部分参考匹配出现缩放或方向差异，移动或误匹配也可能造成；先停稳重试，再核对物镜和相机方向'
     near = [t for t in tried if (t.get('inliers') or 0) >= max(3, min_matches // 2)]
     if near:
-        return '快要对上了（%d 个一致的点，需要 %d 个）：保持画面稳定，或再靠近已拍区域一点' % (
+        return '匹配未通过一致性检查（最多 %d 个一致点，数量门槛 %d 个，还需满足比例和分布条件）：请停稳重试' % (
             max(t['inliers'] for t in near), min_matches)
     overlaps = [t['overlap'] for t in tried if t.get('overlap') is not None]
     if overlaps:
@@ -185,13 +185,13 @@ def coverage(position, refs, cell=8):
     return dict(best_overlap=float(best), covered=float(grid.mean()))
 
 
-def overlap_hint(position, empty_map, min_overlap, margin=0.08, min_new=0.15):
+def overlap_hint(position, empty_map, min_overlap, margin=0., min_new=0.15):
     """Can a photo taken now be stitched, and does it add anything?  level: ok / low / covered / none / lost / first."""
     if empty_map:
         return dict(level='first', allowed=True, text='地图上还没有照片：这是第一张，可以拍')
     if position is None or position.get('status') != 'located':
         return dict(level='lost', allowed=False,
-                    text='当前画面与已拍区域对不上，现在拍很可能拼不上。回到有重叠的视野；要开新区域请手动抓拍')
+                    text='尚未确认当前视野的重叠位置，暂时不能判断能否拼接；停稳等待定位，开新区域可手动抓拍')
     overlap, new = position['best_overlap'], 1 - position['covered']
     info = dict(overlap=overlap, new=new)
     if overlap < min_overlap:
@@ -199,7 +199,9 @@ def overlap_hint(position, empty_map, min_overlap, margin=0.08, min_new=0.15):
     if overlap < min_overlap + margin:
         return dict(info, level='low', allowed=False, text='重叠 %.0f%%，偏少，容易拼接失败；向已拍区域移回一点' % (100 * overlap))
     if new < min_new:
-        return dict(info, level='covered', allowed=False, text='新增面积只有 %.0f%%，这里几乎拍过了；移到新的区域' % (100 * new))
+        return dict(info, level='covered', allowed=False,
+                    text='已定位，与已有照片重叠 %.0f%%；新增面积只有 %.0f%%，这里几乎拍过了，无需重复自动抓拍' %
+                    (100 * overlap, 100 * new))
     return dict(info, level='ok', allowed=True, text='可以拍：与已拍重叠 %.0f%%，新增 %.0f%%' % (100 * overlap, 100 * new))
 
 

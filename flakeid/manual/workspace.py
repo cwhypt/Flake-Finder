@@ -401,6 +401,7 @@ class Workspace(MapWorkbench):
         ttk.Button(self.welcome, text='开始采集，逐步设置 →', style='Accent.TButton', command=self.start_flow).pack(fill='x', pady=4)
         ttk.Button(self.welcome, text='打开已有项目', command=self.open_project).pack(fill='x', pady=4)
         ttk.Button(self.welcome,text='无需相机，打开合成演示…',command=self.create_demo).pack(fill='x',pady=(12,4))
+        ttk.Button(self.welcome, text='离线录像／合成采集验收…', command=self.create_replay).pack(fill='x', pady=4)
         ttk.Label(view, text='滚轮缩放 · 右键或中键拖动画面 · 双击候选查看 · Ctrl+0 适应窗口',
                   padding=5).grid(row=3, column=0, columnspan=2, sticky='w')
 
@@ -480,7 +481,7 @@ class Workspace(MapWorkbench):
                 self.toggle_setup()
             self.next_step.set('请先填写样品名称，用来区分不同芯片。')
             return
-        if self.project.data.get('simulation'):
+        if self.project.data.get('simulation') and not self.project.data.get('offline_replay'):
             from tkinter import messagebox
             messagebox.showinfo('合成演示', '演示使用预生成照片，不连接真实相机。请在引导中练习拍照后的复核流程。')
             return
@@ -505,7 +506,7 @@ class Workspace(MapWorkbench):
             self.acquisition_source = 'live'
             if not self.start_run():
                 return
-            if self.inbox.entries:
+            if self.inbox.entries and self.project.data.get('acquisition_style') not in ('panorama', 'interleaved'):
                 self.status.set('正在恢复已保存照片的处理队列，请完成后再打开实时相机。')
                 return
             self.camera_window = CameraWindow(self)
@@ -517,7 +518,7 @@ class Workspace(MapWorkbench):
         """Alignment-only live view at the exploration objective; it never photographs or queues anything."""
         from tkinter import messagebox
         from .cameraui import CameraWindow
-        if self.busy or self.project is None or self.project.data.get('simulation'):
+        if self.busy or self.project is None or (self.project.data.get('simulation') and not self.project.data.get('offline_replay')):
             return
         if self.camera_window is not None and not self.camera_window.closed:
             self.camera_window.window.lift()
@@ -631,6 +632,17 @@ class Workspace(MapWorkbench):
             self.demo_job=False
             self.paused=self.demo_previous_pause
             messagebox.showerror('合成演示',str(exc))
+
+    def create_replay(self):
+        if self.busy or self.camera_window is not None:
+            return
+        existing = getattr(self, 'replay_setup', None)
+        if existing is not None and not existing.closed:
+            existing.window.lift()
+            return existing
+        from .replayui import ReplaySetup
+        self.replay_setup = ReplaySetup(self)
+        return self.replay_setup
 
     def show_coverage(self):
         if self.busy or self.map_result is None or 'coverage' not in self.map_result:
@@ -758,7 +770,17 @@ class Workspace(MapWorkbench):
         self.map_status.set(rotated_text(observation) or descriptions.get(observation.get('status'), '新探索照片会自动定位；已有照片可点击“整理”。'))
 
     def handle_result(self, kind, result):
+        if kind == 'replay_create':
+            self.replay_job = False
+            self.attach_project(result)
+            self.group.set('离线测试')
+            self.status.set(result.data['simulation_warning'])
+            self.start_flow()
+            return True
         if kind == 'error':
+            if getattr(self, 'replay_job', False):
+                self.replay_job = False
+                self.paused = self.replay_previous_pause
             guide = getattr(self, 'guide', None)
             if guide is not None and getattr(guide, 'export_pending', False):
                 guide.export_pending = False
@@ -815,6 +837,8 @@ class Workspace(MapWorkbench):
         self.phase.set(phase)
         if self.project and self.project.data.get('simulation'):
             hint='合成演示，比例尺不可用于真实显微镜。\n已有 DEMO Flake 1 与待确认的 50× 照片：在下方选择照片，进入并排复核。也可直接查看地图和结果库。'
+            if self.project.data.get('offline_replay'):
+                hint = '离线采集验收：用回放练习同一采集流程；照片和结论不属于本次实机采集。'
         self.next_step.set(hint)
         self.flake_label.set('当前：' + (target['name'] if target else '尚未选定 flake'))
         self.project_caption.set(('合成演示 · ' if self.project and self.project.data.get('simulation') else '')+
@@ -822,6 +846,9 @@ class Workspace(MapWorkbench):
         self.begin_button.configure(text='实时取景／拍照…')
         if self.project and self.project.data.get('simulation'):
             self.begin_button.configure(text='演示操作提示')
+            if self.project.data.get('offline_replay'):
+                self.project_caption.set('离线回放验收 · ' + self.project.path.stem)
+                self.begin_button.configure(text='打开离线取景／抓拍…')
         enabled = lambda widget, value: widget.configure(state='normal' if value else 'disabled')
         enabled(self.begin_button, not self.busy)
         enabled(self.pause_button, self.running and not self.paused)
@@ -847,6 +874,8 @@ class Workspace(MapWorkbench):
         warning = record.get('capture_analysis_error') or record.get('batch_analysis_error') or record.get('detail_warning') or record.get('screening_warning')
         self.analysis_label.set('识别模式：' + {'rhombo': 'rhombo 排序', 'detail50': '50× 详细分析', 'contrast': '普通对比度候选'}.get(mode, mode)
                                 + ('\n回退原因：' + warning if warning else ''))
+        if record.get('analysis_pending'):
+            self.analysis_label.set('原图已保存 · 后台待识别，可继续采图或检查其他照片')
         diagnostics = record.get('colour_diagnostics')
         if diagnostics:
             drift = diagnostics['substrate']

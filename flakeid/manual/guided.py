@@ -16,7 +16,8 @@ class GuidedSession:
     def __init__(self, app):
         self.app = app
         self.project_path = app.project.path
-        self.demo = bool(app.project.data.get('simulation'))
+        self.replay = bool(app.project.data.get('offline_replay'))
+        self.demo = bool(app.project.data.get('simulation')) and not self.replay
         self.closed, self.timer = False, None
         self.stage, self.signature = None, None
         self.selected_photo = None
@@ -27,7 +28,7 @@ class GuidedSession:
         self.return_view = dict(saved) if isinstance(saved, dict) and 'image_id' in saved else None
         self.exported = None
         self.window = tk.Toplevel(app.root)
-        self.window.title('Flake Finder · ' + ('演示引导' if self.demo else '逐步采集'))
+        self.window.title('Flake Finder · ' + ('离线回放验收' if self.replay else '演示引导' if self.demo else '逐步采集'))
         self.window.geometry('960x740')
         self.window.minsize(760, 640)
         self.window.transient(app.root)
@@ -78,6 +79,8 @@ class GuidedSession:
         self.app.debug_event('stage', stage=stage, active_target=self.app.active_target)
         self.notice.set('演示：黄色边框是当前该按的按钮。图片已预先生成；真实使用时由你移动、对焦和拍照。'
                         if self.demo else '黄色边框是当前操作；可关闭此窗口，之后从“继续流程”回来。')
+        if self.replay:
+            self.notice.set('离线验收：按相同顺序练习物镜确认、抓拍和复核；不连接显微镜，不验证真实画质或层数。')
         for widget in self.body.winfo_children() + self.secondary.winfo_children():
             widget.destroy()
         titles = dict(intro='演示 1 · 从低倍率开始', setup='1 · 设置这次采集', connect='1 · 选择照片来源',
@@ -166,6 +169,12 @@ class GuidedSession:
             self.chip_notes[key] = tk.StringVar(value=saved.get(key, ''))
             ttk.Entry(row, textvariable=self.chip_notes[key]).pack(side='left', fill='x', expand=True)
         self.action('使用这些设置 →', self.save_setup)
+        row = ttk.Frame(self.body, padding=(0, 5))
+        row.pack(fill='x')
+        ttk.Label(row, text='每张低倍显示上限', width=20).pack(side='left')
+        self.candidate_limit = tk.StringVar(value=str(app.project.data.get('candidate_limit', 50)))
+        ttk.Spinbox(row, from_=30, to=100, increment=10, textvariable=self.candidate_limit, width=6).pack(side='left')
+        ttk.Label(row, text='默认 50，只需检查感兴趣的一部分').pack(side='left', padx=8)
 
     def save_setup(self):
         from .screening import set_sample_info
@@ -173,6 +182,10 @@ class GuidedSession:
         app = self.app
         if not self.sample.get().strip():
             raise ValueError('请填写样品名称')
+        limit = int(self.candidate_limit.get())
+        if not 30 <= limit <= 100:
+            raise ValueError('每张低倍候选上限应为 30–100')
+        app.project.data['candidate_limit'] = limit
         set_sample_info(app.project, self.sample.get().strip(), self.material.get(), float(self.oxide.get()),
                         'rhombo' if app.sample_rhombo.get() else 'off')
         from . import chipnotes
@@ -198,13 +211,26 @@ class GuidedSession:
         self.hint.set('请手动切到 %s；打开实时画面后，手动移动 XY、调 Z 对焦并点击拍照。\n'
                       '关闭 Motic 等占用相机的程序。已有照片和外部相机存图文件夹作为备用来源。' % self.app.explore_lens.get())
         self.source = tk.StringVar(value='live')
+        if self.replay:
+            self.hint.set('当前是独立离线项目。打开回放取景、练习物镜确认，然后等待稳定抓拍或手动重拍。\n'
+                          '每个倍率只使用该倍率的片段；不混入真实相机或照片来源。')
+            ttk.Label(self.body, text='离线录像／合成帧 → 同一抓拍和识别流程', padding=20).pack(fill='x')
+            self.button('边拼边扫 50× →', lambda: self.start_scan('interleaved'))
+            self.action('先扫低倍全景（离线） →', lambda: self.start_scan('panorama'))
+            return
         ttk.Radiobutton(self.body, text='实时相机预览与拍照（默认 · Moticam A5）', variable=self.source,
                         value='live').pack(anchor='w', pady=15)
         ttk.Radiobutton(self.body, text='备用：接收外部相机存图文件夹', variable=self.source,
                         value='camera').pack(anchor='w', pady=15)
         ttk.Radiobutton(self.body, text='备用：导入已有照片', variable=self.source,
                         value='files').pack(anchor='w', pady=15)
-        self.action('选择来源并继续 →', self.connect_source)
+        self.button('边拼边扫 50× →', lambda: self.start_scan('interleaved'))
+        self.action('先扫 %s 全景 →' % self.app.explore_lens.get(), lambda: self.start_scan('panorama'))
+
+    def start_scan(self, style):
+        self.app.project.data['acquisition_style'] = style
+        self.app.project.save()
+        self.connect_source()
 
     def connect_source(self):
         if self.source.get() == 'live':
@@ -221,8 +247,8 @@ class GuidedSession:
                 self.go('explore')
 
     def explore(self):
-        self.hint.set('在低倍率下移动、对焦；实时取景稳定后自动抓拍，绿框才继续移动。选择感兴趣的候选后，按黄色按钮。\n'
-                      '保留后先不要移动载物台，在同一位置拍高倍率。普通对比度候选仍需人工判断。')
+        self.hint.set('低倍抓拍原图保存后即可继续移动，后台排队拼接和识别；重叠门槛为 5%。\n'
+                      '复核列表默认显示算法原顺序中的前 50 个候选，只检查你感兴趣的部分。选定后回到对应视野，居中再拍 50×。')
         self.preview()
         self.photo_choice = ttk.Combobox(self.body, state='readonly')
         self.photo_choice.pack(fill='x', pady=4)
@@ -232,9 +258,17 @@ class GuidedSession:
         self.choices.bind('<<ListboxSelect>>', lambda e: self.choose_candidate())
         if not self.demo:
             self.button('备用：导入已有照片…', lambda: self.external(self.app.import_photos))
-            self.button('实时取景／拍摄下一视野…' if self.can_live() else '继续接收文件夹照片…', self.watch)
+            if not self.can_live():
+                self.button('继续接收文件夹照片…', self.watch)
             self.button('结束本轮 →', lambda: self.go('map'))
+            self.button('先扫低倍全景', lambda: self.scan_more('panorama'))
+            self.button('边拼边扫 50×', lambda: self.scan_more('interleaved'))
         self.refresh_explore()
+
+    def scan_more(self, style):
+        self.app.project.data['acquisition_style'] = style
+        self.app.project.save()
+        self.watch()
 
     def watch(self):
         self.external(self.app.begin_capture if self.can_live() else self.app.begin_folder_capture)
@@ -252,7 +286,9 @@ class GuidedSession:
             record = app.project.image(app.project.data['demo_start_image_id'])
         else:
             record = next((r for r in records if r['id'] == app.current_id), records[-1] if records else None)
-        signature = (record['id'], repr(record.get('detection_proposals', [])), len(app.project.data['candidates'])) if record else None
+        signature = (record['id'], repr(record.get('detection_proposals', [])), record.get('analysis_pending'),
+                     record.get('capture_analysis_error'), len(app.project.data['candidates'])) if record else None
+        pipeline = app.project.data.get('acquisition_style') in ('panorama', 'interleaved')
         if signature == self.signature and signature is not None:
             return
         self.signature = signature
@@ -269,7 +305,8 @@ class GuidedSession:
                 if target['image_id'] == record['id']:
                     self.candidate_options.append(('target', target))
                     self.choices.insert('end', target['name']+' · 已保存')
-            for proposal in record.get('detection_proposals', []):
+            from .shortlist import for_record
+            for proposal in for_record(app.project, record):
                 self.candidate_options.append(('proposal', proposal))
                 self.choices.insert('end', '候选 %s · 面积 %s px' % (proposal.get('flake_id', proposal.get('candidate_id', '?')), proposal['area_px']))
             self.picture(record)
@@ -277,7 +314,14 @@ class GuidedSession:
             self.choices.selection_set(0)
             self.choose_candidate()
             self.action('保留选中 flake，原位拍高倍率 →', self.keep)
+            if pipeline:
+                self.notice.set('本照片列表显示 %d 个候选，保持算法原顺序；只需检查一部分，旧照片目标需先返回并居中。' %
+                                sum(kind == 'proposal' for kind, _ in self.candidate_options))
         else:
+            if record and record.get('analysis_pending'):
+                self.notice.set('原图已保存，拼接和识别在后台进行；可以继续低倍采集，也可切换已完成照片检查目标。')
+                self.action('继续低倍取景／抓拍 →', self.watch, self.can_live())
+                return
             retake = bool(record and record.get('capture_analysis_error') and self.can_live())
             self.action('检查照明／对焦，重新取景拍照 →' if retake else
                         '识别这张照片中的候选 →' if record else '打开实时相机，拍摄探索照片 →',
@@ -634,5 +678,11 @@ class GuidedSession:
             self.window.after_cancel(self.fit_pending)
         self.window.grab_release()
         self.window.destroy()
+        if self.replay and self.app.project is not None and self.app.project.path == self.project_path:
+            from .replayreport import write_report
+            try:
+                write_report(self.app.project)
+            except OSError as exc:
+                self.app.status.set('离线验收记录未写入：' + str(exc))
         if getattr(self.app, 'guide', None) is self:
             self.app.guide = None

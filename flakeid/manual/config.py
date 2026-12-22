@@ -19,7 +19,7 @@ class Settings:
     min_matches: int = 12
     min_inlier_ratio: float = 0.4
     match_error_px: float = 3.0
-    min_overlap: float = 0.12
+    min_overlap: float = 0.05
     max_canvas_pixels: int = 40000000
     terrace_min_area_px: int = 80
     terrace_colour_tolerance: float = 0.03

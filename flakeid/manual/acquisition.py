@@ -3,6 +3,7 @@ from copy import deepcopy
 from pathlib import Path
 import time
 import re
+import json
 import cv2
 
 from .config import Settings
@@ -25,7 +26,32 @@ class FolderInbox:
         self.done = set()
         if not include_existing:
             for path, signature in self.files():
-                self.done.add((str(path), signature))
+                recovered = self.read_intent(path, signature)
+                if recovered:
+                    self.entries[str(path)] = recovered
+                else:
+                    self.done.add((str(path), signature))
+
+    def read_intent(self, path, signature):
+        journal = path.with_suffix(path.suffix + '.intent.json')
+        if not journal.is_file():
+            return None
+        data = json.loads(journal.read_text(encoding='utf-8'))
+        entry = data.get('entry', {})
+        if (data.get('source') != 'flakeid_capture_intent' or data.get('schema_version') != 1 or
+                Path(entry.get('path', '')).resolve() != path.resolve() or
+                tuple(entry.get('signature', [])) != signature or not isinstance(entry.get('context'), dict)):
+            raise ValueError('Invalid saved capture intent: ' + str(journal))
+        entry.update(signature=signature, since=self.clock(), attempts=0)
+        return entry
+
+    def commit_intents(self):
+        """Call only AFTER saving project JSON; unfinished raw captures retain their journals."""
+        for name, signature in self.done:
+            path = Path(name)
+            journal = path.with_suffix(path.suffix + '.intent.json')
+            if journal.is_file() and self.read_intent(path, signature):
+                journal.unlink()
 
     def files(self):
         for path in sorted(self.folder.iterdir()):
@@ -47,7 +73,8 @@ class FolderInbox:
                 continue
             entry = self.entries.get(key)
             if entry is None:
-                entry = dict(path=key, signature=signature, since=now, context=deepcopy(context), attempts=0)
+                entry = self.read_intent(path, signature) or dict(path=key, signature=signature, since=now,
+                                                                context=deepcopy(context), attempts=0)
                 self.entries[key] = entry
             elif entry['signature'] != signature:
                 entry.update(signature=signature, since=now)
@@ -56,7 +83,7 @@ class FolderInbox:
         for key in list(self.entries):
             if key not in present:
                 del self.entries[key]
-        return ready
+        return sorted(ready, key=lambda entry: entry['since'])
 
     def finish(self, entry):
         self.done.add((entry['path'], tuple(entry['signature'])))
@@ -105,7 +132,7 @@ def capture_context(project, sample_group, objective, exploration_objective, tar
                 target_id=target_id if mag > base else None, mode='detail' if mag > base else 'explore')
 
 
-def import_capture(project, entry, locator=None):
+def import_capture(project, entry, locator=None, save=True, defer_analysis=False):
     """Work on a project snapshot. Never infer a spatial transform from the current target."""
     path = Path(entry['path'])
     signature = tuple(entry['signature'])
@@ -126,11 +153,17 @@ def import_capture(project, entry, locator=None):
     if existing:
         return dict(project=project, image_id=existing['id'], detection=None, duplicate=True)
     snapshot = Project(project.path, deepcopy(project.data))
+    from .calibration import calibrated_settings
+    settings = calibrated_settings(snapshot, settings, photo.shape[1], photo.shape[0])
     record = snapshot.add_image(path, settings)
     if record['sha256'] != photo_hash or checksum(snapshot.asset(record['file'])) != photo_hash:
         raise ValueError('Photo changed during import; retry')
     record.update(sample_group=context['sample_group'], capture_intent=deepcopy(context),
                   capture_source=str(path), captured_at=time.time())
+    camera = context.get('camera', {})
+    if camera.get('replay'):
+        record.update(offline_replay=True, synthetic=bool(camera.get('synthetic')),
+                      acquisition_warning='离线回放抓拍，不是本次显微镜实拍')
     if context['target_id']:
         from .merges import canonical
         record['flake_association'] = dict(target_id=canonical(snapshot,context['target_id']), status='pending',
@@ -144,7 +177,12 @@ def import_capture(project, entry, locator=None):
         record['quality_error'] = str(exc)
     from .analysis import analyze_record
     try:
-        detection = analyze_record(snapshot, record, photo, settings)
+        if defer_analysis:
+            record['analysis_pending'] = True
+            record['pending_entry'] = deepcopy(entry)
+            detection = dict(overlay=photo, candidates=[], analysis_mode='pending', warnings=[])
+        else:
+            detection = analyze_record(snapshot, record, photo, settings)
     except Exception as exc:
         # A valid photograph belongs in the project even when it cannot be analysed
         # (e.g. the live camera sees darkness). Retrying the same pixels cannot fix focus/light.
@@ -153,7 +191,9 @@ def import_capture(project, entry, locator=None):
         detection = dict(overlay=photo, candidates=[], analysis_mode='unavailable',
                          warnings=[record['capture_analysis_error']])
     map_observation = None
-    if context['mode'] == 'explore' and not record.get('capture_analysis_error'):
+    from .livefeedback import thumbnail
+    if (context['mode'] == 'explore' and not record.get('capture_analysis_error') and
+            (not defer_analysis or thumbnail(photo).std() >= .008)):
         from .localmap import Locator
         old_map = deepcopy(snapshot.data.get('local_map'))
         try:
@@ -164,7 +204,8 @@ def import_capture(project, entry, locator=None):
             else:
                 snapshot.data['local_map'] = old_map
             record['map_warning'] = str(exc)
-    snapshot.save()
+    if save:
+        snapshot.save()
     return dict(project=snapshot, image_id=record['id'], detection=detection, duplicate=False, map_observation=map_observation)
 
 

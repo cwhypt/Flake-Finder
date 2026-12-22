@@ -4,7 +4,7 @@ import unittest
 import cv2
 import numpy as np
 
-from flakeid.manual.livefeedback import StabilityGate, receipt, same_view, thumbnail
+from flakeid.manual.livefeedback import StabilityGate, capture_delay, receipt, same_view, thumbnail
 
 
 class FeedbackTests(unittest.TestCase):
@@ -25,7 +25,7 @@ class FeedbackTests(unittest.TestCase):
         self.assertFalse(same_view(dark, dark))
 
     def test_stability_uses_fixed_anchor_and_resets_on_cumulative_motion(self):
-        gate = StabilityGate()
+        gate = StabilityGate(seconds=1.2)
         self.assertFalse(gate.observe(self.reference, 0))
         self.assertFalse(gate.observe(self.reference, 1.1))
         self.assertTrue(gate.observe(self.reference, 1.3))
@@ -34,6 +34,46 @@ class FeedbackTests(unittest.TestCase):
         self.assertFalse(gate.observe(moved, 2.5))
         self.assertTrue(gate.observe(moved, 2.7))
         np.testing.assert_array_equal(self.reference, thumbnail(self.frame))
+
+    def test_default_triggers_on_two_distinct_frames_without_added_wait(self):
+        gate = StabilityGate()
+        self.assertEqual(gate.seconds, 0)
+        self.assertFalse(gate.observe(self.reference, 0, stamp=10))
+        self.assertFalse(gate.observe(self.reference, .05, stamp=10))
+        self.assertTrue(gate.observe(self.reference, .067, stamp=11))
+        moved = thumbnail(cv2.warpAffine(self.frame, np.float32([[1, 0, 12], [0, 1, 0]]), (480, 360)))
+        self.assertFalse(gate.observe(moved, .13, stamp=12))
+        self.assertTrue(gate.observe(moved, .2, stamp=13))
+
+    def test_wait_configuration_rejects_invalid_and_accepts_zero(self):
+        self.assertEqual(capture_delay('0'), 0)
+        self.assertEqual(capture_delay('0.25'), .25)
+        for value in ('nan', 'inf', '-1', '', 'abc', True):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                capture_delay(value)
+
+    def test_five_percent_overlap_is_not_subject_to_an_extra_margin(self):
+        from flakeid.manual.liveposition import overlap_hint
+        from flakeid.manual.config import Settings
+        self.assertEqual(Settings().min_overlap, .05)
+        position = dict(status='located', best_overlap=.05, covered=.05)
+        self.assertTrue(overlap_hint(position, False, .05)['allowed'])
+        position['best_overlap'] = .049
+        self.assertFalse(overlap_hint(position, False, .05)['allowed'])
+
+    def test_five_percent_strip_matches_without_accepting_tiny_clusters(self):
+        from flakeid.manual.config import Settings
+        from flakeid.manual.stitch import match_pair
+        pts = np.array([[x, y] for x in np.linspace(10, 118, 6) for y in (200, 600, 1000, 1600)], np.float32)
+        descriptors = np.eye(len(pts), dtype=np.float32)
+        shape = (1920, 2560, 3)
+        def match(points, shift):
+            return match_pair((points + [shift, 0], descriptors), (points, descriptors), shape, shape, Settings())
+        self.assertEqual(match(pts, 2432)['status'], 'matched')  # 128 / 2560 = 5%.
+        self.assertEqual(match(pts, 2433)['reason'], 'too little overlap')
+        cluster = pts.copy()
+        cluster[:, 0] = np.linspace(10, 12, len(pts))
+        self.assertEqual(match(cluster, 2432)['reason'], 'matches occupy too small an area')
 
     def test_green_requires_saved_analyzed_and_reliably_located_photo(self):
         for status in ('new_component', 'located', 'revisit'):

@@ -106,6 +106,8 @@ class NavigationPanel(ttk.Frame):
     # --- worker --------------------------------------------------------------------------------------------------
     def feed(self, frame):
         now = time.monotonic()
+        if self.project is not self.app.project:
+            self.map_changed()
         if self.closed or self.busy or now - self.fed < self.interval:
             return
         current = thumbnail(frame)
@@ -117,7 +119,13 @@ class NavigationPanel(ttk.Frame):
             self.fed, self.reused = now, self.reused + 1
             return
         if self.dirty:
+            # Imports replace the project with an immutable worker snapshot. Keep
+            # the locator on that new snapshot once its previous job has ended.
+            self.project = self.app.project
+            self.positioner.project = self.project
             self.positioner.update_map()
+            with self.lock:
+                self.position = None
             self.dirty = False
         self.anchor, self.anchor_time = current, now
         self.fed, self.busy = now, True
@@ -166,6 +174,8 @@ class NavigationPanel(ttk.Frame):
     def gate(self, since):
         """May an automatic photo be taken?  Needs a locate result from a frame taken after the view settled
         (monotonic time `since`) that shows enough overlap and new ground.  An empty map always allows the first photo."""
+        if self.dirty or self.project is not self.app.project:
+            return False, '地图已更新，正在重新与已拍区域对位…'
         if not self.positioner.refs:
             return True, ''
         with self.lock:
@@ -178,6 +188,10 @@ class NavigationPanel(ttk.Frame):
     def map_changed(self):
         self.dirty = True
         self.rendered = None
+        self.anchor = None
+        self.tracker.reset()
+        with self.lock:
+            self.position = None
 
     def render_job(self, component_id):
         items = map_items(self.app.project, component_id)
