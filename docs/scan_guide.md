@@ -499,6 +499,21 @@ there are skipped):
 
 e.g. `graphite_20261019_run_1`. When it is done the designer files are built on this PC, as after the scan's own copy.
 
+### A run's folder was moved or renamed on the share
+
+The program remembers where it copied each run: `results_copied_to` in the run's file on this PC
+(`C:\FlakeScans\<run>.json`; a copy of that file is in the run's folder on the share). A later copy of the run (a
+re-image, `copyrun`) goes to that path, so after a move it would make the old folder again.
+
+1. Close the vdW Stack Designer on every computer before moving the folder: one left open writes its decisions back
+   to the old path.
+2. Move the folder on the share.
+3. In `C:\FlakeScans\<run>.json`, change `results_copied_to` to the new path (Notepad, the program closed; JSON:
+   backslashes doubled, `"Z:\\Microscope Images\\..."`). For one copy only, `copyrun` takes the place instead:
+   `... -m flakeid.scope.copyrun <run name> --to "<new run folder>" --settings C:\FlakeID\scan_settings.json`.
+4. In the designer, add the run again from its new place. What else the designer keeps by path is in its
+   `docs/how_it_works.md` ("Moving or renaming a run on the share").
+
 ### Using Stream Motion at the same time
 
 The scan program opens the microscope (Micro-Manager starts the camera, the stage, the focus drive and the IR camera)
@@ -972,6 +987,9 @@ with a token.
 | `local_root` | where images are written on the PC | `C:/FlakeScans` |
 | `copy_results_to` | results folder (empty = asked at each run) | empty |
 | `ui_theme` | window look | `"dark"`, `"light"` or `"native"` |
+| `designer_build` | after each copy to the share, build the run's designer files on this PC | `true` |
+| `designer_dir`, `designer_python` | the designer's `flakeid_designer` folder and its Python (empty: found by themselves, see [The designer on this PC](#the-designer-on-this-pc)) | empty |
+| `designer_build_workers` | worker processes of a designer build (low priority: the scan goes on) | 2 |
 | `domain_*` | IR camera, offsets and exposure for stacking domains | from the domain test |
 | `z_reach_tol_um` | the focus drive read back further than this from where it was sent: it is at a limit of its travel (e.g. the Oasis focus limits). Logged as "focus drive at its lower / upper limit", one Slack / email message per direction and job, and a FOCUS DRIVE LIMIT line in the summary; pictures needing focus beyond it are out of focus | `1.0` µm |
 | `af100_fit` | 100x autofocus: one sweep and a fit when its peak is clear (7 frames), the fine sweep otherwise | `true` (`false`: always the fine sweep) |
@@ -986,6 +1004,24 @@ with a token.
 Flat-field files are written into it by the flat-field job (**Use it**); otherwise edit it with Notepad while the
 program is closed (JSON: double quotes, no trailing commas). A typo stops the program at the start with
 `unknown setting(s)`.
+
+### The designer on this PC
+
+The run's designer files (what the vdW Stack Designer shows) are built on the microscope PC after each copy to the
+share ([Step 10](#step-10-finished)). For that the designer must be installed here too:
+
+1. Download [afylab/flakeid-designer](https://github.com/afylab/flakeid-designer) (Code › Download ZIP), unzip it and
+   double-click its install file for this PC's Windows (`Install shortcut (Windows 7).bat` on Windows 7,
+   `Install shortcut (Windows).bat` on Windows 10 / 11).
+2. Open the designer once. Each start writes `%USERPROFILE%\.flakeid_designer_where.json`, which tells the scan
+   program where it is (its Python and folder). If it is not found, set `designer_dir` (and `designer_python`) in the
+   settings.
+3. Keep it up to date: **Update…** in the designer, then close and reopen it. A build runs the designer installed
+   here, so an old one builds with old code.
+
+To check: after a copy the **Designer files** window opens and shows the build; its whole output is in
+`C:\FlakeScans\designer_builds\`. A failed build also leaves `designer\build_failed.txt` in the run's folder on
+the share. A run this PC did not build is built by another computer's designer 20 minutes after its copy.
 
 ### Microscope state for scans and flat fields
 

@@ -21,6 +21,16 @@ Micro-Manager configuration, camera calibration and flat fields, and some of the
    shorts. It lives in its own repository, [afylab/flakeid-designer](https://github.com/afylab/flakeid-designer), and
    builds its files from the scan results this repository writes.
 
+## Documentation
+
+| you want to | read |
+|---|---|
+| scan chips, fix a scan problem, the other jobs of the start screen | [docs/scan_guide.md](docs/scan_guide.md) (also [PDF](docs/scan_guide.pdf)): Parts 1 to 3 |
+| install or update the program on the microscope PC, its settings, calibration, logs | [docs/scan_guide.md](docs/scan_guide.md): Part 4 |
+| know how flakes, thickness and scores are computed; the tools and the Python API | [docs/manual.md](docs/manual.md) |
+| see what changed in each version | [CHANGELOG.md](CHANGELOG.md) |
+| use the vdW Stack Designer; how the two programs fit together; AFM runs | [afylab/flakeid-designer](https://github.com/afylab/flakeid-designer): `README.md`, `docs/how_it_works.md`, `docs/afm_runs.md` |
+
 ## Repository layout
 
 | path | what |
