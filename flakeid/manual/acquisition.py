@@ -175,6 +175,13 @@ def import_capture(project, entry, locator=None, save=True, defer_analysis=False
     except (ValueError, cv2.error) as exc:      # a display-only check must never stop a photo being kept
         record['quality_warnings'] = []
         record['quality_error'] = str(exc)
+    from . import captureconditions
+    try:
+        record['capture_conditions'] = captureconditions.conditions(record)
+        record['condition_warnings'] = captureconditions.assess(snapshot, record)
+    except (KeyError, TypeError, ValueError) as exc:    # likewise display-only
+        record['condition_warnings'] = []
+        record['condition_error'] = str(exc)
     from .analysis import analyze_record
     try:
         if defer_analysis:

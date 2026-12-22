@@ -205,8 +205,10 @@ def screen(photo_bgr, settings, sample_info, profile=None, name="manual_photo"):
                              min_core_um2=RH.MIN_TARGET_UM2, log=lambda *a, **k: None)
             with open(ter_csv, newline="") as fh:
                 terraces = {t["terrace_id"]: t for t in csv.DictReader(fh)}
-    limit = int(profile.get("max_targets", 40))
-    cands = [_proposal(i + 1, r, terraces.get(str(r["terrace_id"])), pixel_um) for i, r in enumerate(rows[:limit])]
+    # The complete selection, in the original's order: the per-cm2 list (targetlist.py) and the review lists cut it for
+    # display only.  A profile's own max_targets still caps it (unset: no cap).
+    limit = profile.get("max_targets")
+    cands = [_proposal(i + 1, r, terraces.get(str(r["terrace_id"])), pixel_um) for i, r in enumerate(rows[:int(limit)] if limit else rows)]
     from dataclasses import asdict
     from .catalogue import clean_json
     return dict(candidates=cands, n_flakes=len(result.flakes), n_terraces=len(result.terraces), n_targets=len(rows),

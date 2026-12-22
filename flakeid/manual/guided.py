@@ -84,13 +84,13 @@ class GuidedSession:
         for widget in self.body.winfo_children() + self.secondary.winfo_children():
             widget.destroy()
         titles = dict(intro='演示 1 · 从低倍率开始', setup='1 · 设置这次采集', connect='1 · 选择照片来源',
-                      explore='2 · 探索并选择 flake', lens='3 · 原位切换物镜',
+                      explore='2 · 探索并选择 flake', targets='2 · 50× 目标清单（每 cm²）', lens='3 · 原位切换物镜',
                       photo='4 · 检查新照片的归属', quality='5 · 保留照片或重拍',
                       return_low='6 · 返回低倍率继续探索', map='7 · 查看探索地图',
                       results='8 · 保存与导出结果', done='本轮流程完成')
         self.title.set(titles[stage])
         handlers = dict(intro=self.intro, setup=self.setup, connect=self.connect, explore=self.explore,
-                        lens=self.lens, photo=self.photo, quality=self.quality,
+                        targets=self.targets, lens=self.lens, photo=self.photo, quality=self.quality,
                         return_low=self.return_low, map=self.map_page,
                         results=self.results, done=self.done)
         handlers[stage]()
@@ -175,6 +175,14 @@ class GuidedSession:
         self.candidate_limit = tk.StringVar(value=str(app.project.data.get('candidate_limit', 50)))
         ttk.Spinbox(row, from_=30, to=100, increment=10, textvariable=self.candidate_limit, width=6).pack(side='left')
         ttk.Label(row, text='默认 50，只需检查感兴趣的一部分').pack(side='left', padx=8)
+        from . import targetlist
+        row = ttk.Frame(self.body, padding=(0, 5))
+        row.pack(fill='x')
+        ttk.Label(row, text='每 cm² 的 50× 目标数', width=20).pack(side='left')
+        self.target_density = tk.StringVar(value='%g' % targetlist.density(app.project))
+        ttk.Spinbox(row, from_=targetlist.DENSITY_MIN, to=targetlist.DENSITY_MAX, increment=10,
+                    textvariable=self.target_density, width=6).pack(side='left')
+        ttk.Label(row, text='30–100，默认 50；低倍扫完后按覆盖面积给出 50× 目标清单（原版 targets per cm²）').pack(side='left', padx=8)
 
     def save_setup(self):
         from .screening import set_sample_info
@@ -186,6 +194,8 @@ class GuidedSession:
         if not 30 <= limit <= 100:
             raise ValueError('每张低倍候选上限应为 30–100')
         app.project.data['candidate_limit'] = limit
+        from . import targetlist
+        targetlist.set_density(app.project, self.target_density.get())
         set_sample_info(app.project, self.sample.get().strip(), self.material.get(), float(self.oxide.get()),
                         'rhombo' if app.sample_rhombo.get() else 'off')
         from . import chipnotes
@@ -261,6 +271,7 @@ class GuidedSession:
             if not self.can_live():
                 self.button('继续接收文件夹照片…', self.watch)
             self.button('结束本轮 →', lambda: self.go('map'))
+            self.button('50× 目标清单（每 cm²）…', lambda: self.go('targets'))
             self.button('先扫低倍全景', lambda: self.scan_more('panorama'))
             self.button('边拼边扫 50×', lambda: self.scan_more('interleaved'))
         self.refresh_explore()
@@ -333,6 +344,105 @@ class GuidedSession:
                                 if record.get('capture_analysis_error') else
                                 '没有可用候选：可重新识别或换视野；识别参数可在完整工作台调整。')
 
+    def targets(self):
+        from . import targetlist
+        app = self.app
+        self.hint.set('低倍率扫完后，按覆盖面积 × 每 cm² 目标数（原版 targets per cm²）从原版 rhombo 筛选里取目标：'
+                      '同一个 flake 出现在几张重叠照片里只列一次，默认最大干净区优先（原版顺序），不补足、不另加筛选。\n'
+                      '选一个目标：回到它所在的视野并居中，再手动切 50× 拍照；拍完回到这张清单。')
+        self.preview()
+        row = ttk.Frame(self.body)
+        row.pack(fill='x', pady=2)
+        ttk.Label(row, text='每 cm²').pack(side='left')
+        self.list_density = tk.StringVar(value='%g' % targetlist.density(app.project))
+        ttk.Spinbox(row, from_=targetlist.DENSITY_MIN, to=targetlist.DENSITY_MAX, increment=10,
+                    textvariable=self.list_density, width=5, command=self.change_targets).pack(side='left', padx=(4, 12))
+        ttk.Label(row, text='顺序').pack(side='left')
+        names = {'clean': '最大干净区优先（原版）', 'path': '就近（同一张地图内）'}
+        self.order_names = names
+        self.list_order = tk.StringVar(value=names[targetlist.order(app.project)])
+        box = ttk.Combobox(row, textvariable=self.list_order, values=list(names.values()), state='readonly', width=24)
+        box.pack(side='left', padx=4)
+        box.bind('<<ComboboxSelected>>', lambda e: self.change_targets())
+        self.list_summary = tk.StringVar()
+        ttk.Label(self.body, textvariable=self.list_summary, wraplength=700, justify='left').pack(fill='x', pady=2)
+        self.target_box = tk.Listbox(self.body, height=6, exportselection=False)
+        self.target_box.pack(fill='x', pady=4)
+        self.target_box.bind('<<ListboxSelect>>', lambda e: self.choose_target())
+        self.button('← 回到探索', lambda: self.go('explore'))
+        self.button('结束本轮 →', lambda: self.go('map'))
+        self.target_items = []
+        self.refresh_targets(force=True)
+
+    def change_targets(self):
+        from . import targetlist
+        try:
+            targetlist.set_density(self.app.project, self.list_density.get())
+        except ValueError as exc:
+            self.notice.set(str(exc))
+            return
+        reverse = {v: k for k, v in self.order_names.items()}
+        targetlist.set_order(self.app.project, reverse.get(self.list_order.get(), 'clean'))
+        self.app.project.save()
+        self.refresh_targets(force=True)
+
+    def refresh_targets(self, force=False):
+        from . import targetlist
+        app = self.app
+        project = app.project
+        signature = (len(project.data['images']), len(project.data['candidates']),
+                     len(project.data.get('local_map', {}).get('nodes', {})), targetlist.density(project), targetlist.order(project),
+                     sum(len(r.get('detection_proposals') or ()) for r in project.data['images']),
+                     sum(1 for r in project.data['images'] if r.get('analysis_pending')))
+        if not force and signature == getattr(self, 'targets_signature', None):
+            return
+        self.targets_signature = signature
+        result = targetlist.plan(project, group=app.group.get().strip() or None)
+        self.target_result = result
+        self.list_summary.set(targetlist.summary(result))
+        previous = self.target_items[self.target_box.curselection()[0]] if self.target_items and self.target_box.curselection() else None
+        self.target_box.delete(0, 'end')
+        self.target_items = result['items']
+        for number, item in enumerate(self.target_items, 1):
+            state = '已有 50× 照片' if item['photographed'] else '已保留，待拍 50×' if item['target'] else '待选'
+            layers = '~%s L · ' % item['layers'] if item['layers'] not in (None, '') else ''
+            self.target_box.insert('end', '%d · %s · %s干净区 %.0f µm² · %s' % (number, state, layers, item['core_um2'], item['photo']))
+        if self.target_items:
+            first = next((i for i, item in enumerate(self.target_items) if not item['photographed']), 0)
+            if previous:
+                first = next((i for i, item in enumerate(self.target_items)
+                              if item['image_id'] == previous['image_id'] and item['flake_id'] == previous['flake_id']), first)
+            self.target_box.selection_set(first)
+            self.target_box.see(first)
+            self.choose_target()
+            self.action('保留选中目标，回到视野并拍 50× →', self.keep_listed)
+        else:
+            self.action('回到探索 →', lambda: self.go('explore'))
+
+    def choose_target(self):
+        selected = self.target_box.curselection()
+        if not selected or not self.target_items:
+            return
+        item = self.target_items[selected[0]]
+        p = item['proposal']
+        self.picture(self.app.project.image(item['image_id']), [p['bbox_x'], p['bbox_y'], p['bbox_w'], p['bbox_h']])
+
+    def keep_listed(self):
+        selected = self.target_box.curselection()
+        if not selected or not self.target_items:
+            return
+        app = self.app
+        item = self.target_items[selected[0]]
+        self.overview_id = item['image_id']
+        if app.current_id != item['image_id']:
+            app.select_id(item['image_id'])
+        self.return_view = dict(image_id=item['image_id'], scale=1/app.display_factor[0],
+                                x=app.canvas.xview()[0], y=app.canvas.yview()[0])
+        app.project.data['return_view'] = dict(self.return_view)
+        app.project.data['target_list_mode'] = True
+        target = next((c for c in app.project.data['candidates'] if c['id'] == item['target']), None)
+        self.keep_candidate('target' if target else 'proposal', target or item['proposal'])
+
     def select_overview(self):
         if self.app.busy or self.photo_choice.current() < 0:
             return
@@ -353,7 +463,6 @@ class GuidedSession:
         self.app.analyze_photo()
 
     def keep(self):
-        from .acquisition import pin_proposal
         selected = self.choices.curselection()
         if not selected:
             return
@@ -364,6 +473,12 @@ class GuidedSession:
                                 x=app.canvas.xview()[0], y=app.canvas.yview()[0])
         app.project.data['return_view'] = dict(self.return_view)
         kind, value = self.candidate_options[selected[0]]
+        app.project.data.pop('target_list_mode', None)
+        self.keep_candidate(kind, value)
+
+    def keep_candidate(self, kind, value):
+        from .acquisition import pin_proposal
+        app = self.app
         target = value if kind == 'target' else pin_proposal(app.project, self.overview_id, value)
         app.active_target = target['id']
         app.project.data['active_capture_target'] = target['id']
@@ -568,6 +683,8 @@ class GuidedSession:
                 app.canvas.yview_moveto(self.return_view['y'])
         if self.demo:
             self.go('map')
+        elif app.project.data.get('target_list_mode'):
+            self.go('targets')
         else:
             self.go('explore')
 
@@ -642,6 +759,8 @@ class GuidedSession:
         if not self.app.busy:
             if self.stage == 'explore':
                 self.refresh_explore()
+            elif self.stage == 'targets':
+                self.refresh_targets()
             elif self.stage == 'photo':
                 self.refresh_photos()
                 self.show_position()

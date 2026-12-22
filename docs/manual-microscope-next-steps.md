@@ -45,7 +45,7 @@
 
 ## 先做（会影响结果可信度）
 
-1. **在 Windows 上手动走一遍界面。** 窗口测试（34 个，含逐步采集窗口、工作台、结果库）已在 Linux + Python 3.12 + tkinter + Xvfb（虚拟显示）下真实跑通，全部 316 个测试通过（`xvfb-run -a python -m unittest discover -s tests`；Debian/Ubuntu 需 `apt install python3-tk`）。但那只是代码层面的点击模拟，没有人眼看过布局、字体、高 DPI、Windows 7 / Python 3.8 的表现。请打开 `run_manual.bat`，检查采集设置、候选列表、结果库（含键盘）、两个导出按钮。
+1. **在 Windows 上手动走一遍界面。** 窗口测试（34 个，含逐步采集窗口、工作台、结果库）已在 Linux + Python 3.12 + tkinter + Xvfb（虚拟显示）下真实跑通，全部 339 个测试通过（`xvfb-run -a python -m unittest discover -s tests`；Debian/Ubuntu 需 `apt install python3-tk`）。但那只是代码层面的点击模拟，没有人眼看过布局、字体、高 DPI、Windows 7 / Python 3.8 的表现。请打开 `run_manual.bat`，检查采集设置、候选列表、结果库（含键盘）、两个导出按钮。
    注意显示缩放：手动界面**没有**像原版程序那样声明 DPI 感知（`flakeid/scope/ui.py` 的 `dpi_aware`），因为界面里有很多按 100% 调好的像素宽度和换行宽度，在 125%/150% 缩放下开启感知会让文字变大而控件不变、容易被截断。现在的行为是 Windows 把窗口整体放大，略模糊但布局不变。若实机缩放不是 100% 且嫌模糊，需要先把几何尺寸和 `wraplength` 按 `winfo_fpixels('1i')/96` 缩放，再开启感知。
    已在 Linux 上验证：Python 3.8.20（numpy 1.24、OpenCV 4.8）下全部逻辑测试通过；17 张真实照片的完整流程（导入→10×/50× 分析→定位）无报错，每张约 3–5 秒（2560×1920）。Python 3.8 的 Tk 窗口测试没法在这里跑（独立构建的 Tk 在 Xvfb 下创建任意 ttk.Entry 即崩溃，与本项目无关），窗口代码在 3.12 + Tk 8.6 下测过。
 2. **实机试用实时导航。** 居中容差（视野宽的 4%、10×→50× 的 20% 视野）和定位频率（约 2 Hz）是按合成图设的，尚未在 Moticam 上验证；请在真实芯片上看：低倍率画面能否稳定“已定位”、重叠门槛（`overlap_hint`：min_overlap+8%、新增≥15%）是否合适、对焦百分比是否有参考价值、偏差读数与手动移动是否一致、容差是否太松或太紧（`liveposition.centering_tolerance_px`、`NavigationPanel.tolerance`）。

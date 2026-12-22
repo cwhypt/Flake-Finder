@@ -3,6 +3,5 @@
   "oxide_shift_nm": 0,
   "window_layers": [3, 25],
   "min_target_um2": 300,
-  "max_targets": 40,
   "tol": {"10x": 0.07}
 }

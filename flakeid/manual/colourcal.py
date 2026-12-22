@@ -178,6 +178,12 @@ def build_version(project, recipe_scope, name, tolerance=.06, include_unverified
                    drift=drift(samples, fit[0]),
                    warnings=['Experimental empirical path; no independent accuracy claim.',
                              'Unverified fit anchors restrict use to source images.' if unverified else 'Independent validation coverage must be inspected before relying on this path.'])
+    from . import captureconditions
+    shas = {s['image_sha256'] for s in fit + validation}
+    version['conditions'] = captureconditions.consensus(
+        [captureconditions.conditions(r) for r in project.data['images'] if r['sha256'] in shas])
+    if version['conditions'] and version['conditions']['mixed']:
+        version['warnings'].append('The source photographs were taken with different camera settings (exposure / gain / white balance / resolution).')
     if any(max(s['contrast_iqr']) > .04 for s in fit):
         version['warnings'].append('Some fit ROIs have RGB contrast IQR > 0.04; inspect for mixed terraces or illumination gradients.')
     if any(row['warning'] or row['exposure_warning'] for row in version['drift']):

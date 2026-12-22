@@ -79,7 +79,7 @@ class StabilityGate:
 def receipt(record, observation, mode, candidates):
     """Colour and text of the capture receipt; the photo-quality warnings (soft, blown out, dark) are appended."""
     color, text = _receipt(record, observation, mode, candidates)
-    warnings = record.get('quality_warnings') or []
+    warnings = (record.get('quality_warnings') or []) + (record.get('condition_warnings') or [])
     if warnings:
         text += ' ⚠ ' + '；'.join(warnings) + '。'
         if color == 'green':

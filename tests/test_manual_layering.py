@@ -7,7 +7,7 @@ import subprocess
 import sys
 import unittest
 
-CORE = ('analysis', 'screening', 'detail', 'localmap', 'acquisition', 'catalogue', 'resultexport', 'project',
+CORE = ('targetlist', 'captureconditions', 'analysis', 'screening', 'detail', 'localmap', 'acquisition', 'catalogue', 'resultexport', 'project',
         'objectives', 'colourcal', 'review', 'config', 'images', 'crossscale', 'chipnotes', 'labelexport', 'photoquality', 'livefocus', 'liveposition')
 OPTIONAL = {'batch', 'merges', 'demo', 'guided', 'desktop', 'workbench', 'workspace', 'gui', 'mapworkbench', 'alignment'}
 CODE = '''
